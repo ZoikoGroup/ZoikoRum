@@ -108,12 +108,13 @@ FAQ_REPLIES = [
     {
         "pattern": re.compile(
             r"\b(?:what(?:'s| is) zoikorum|how does zoikorum work|about zoikorum|what does zoikorum do|"
-            r"why zoikorum|how does the platform work|what is this platform|what is the platform|"
+            r"how does the platform work|what is this platform|what is the platform|"
             r"what is this site|what is this app|"
             r"explore (?:zoikorum|the platform|this platform)|tour of zoikorum|platform tour|site tour|take a tour|"
             r"what can i do (?:here|on zoikorum)?|what can you do|"
             r"how do i use (?:zoikorum|this site|this platform|the app)|how do i get started|getting started|"
             r"walk me through|show me around|overview of zoikorum|what are the main features|"
+            r"features of zoikorum|what can zoikorum do|what does zoikorum offer|"
             r"what can i do on zoikorum|how does it work)\b", re.I),
         "intent": "general",
         "answer": ("Zoikorum is a governed marketplace for professional services. Buyers describe the work and request "
@@ -133,8 +134,66 @@ FAQ_REPLIES = [
     },
     {
         "pattern": re.compile(
-            r"\b(?:join (?:zoikorum )?as a professional|become a professional|professional onboarding|"
-            r"create a professional account|publish my profile)\b", re.I),
+            r"\b(?:advantages?|benefits?|pros? of|"
+            r"why (?:should i |would i |might i )?(?:use|choose|pick|go with|join)|why zoikorum|"
+            r"why (?:is|are) (?:zoikorum|it) (?:better|good|great|special|different)|"
+            r"what makes (?:zoikorum|it|this platform) (?:different|better|special|unique)|"
+            r"how is (?:zoikorum|it) (?:different|better)|what is good about zoikorum|"
+            r"what do i get from zoikorum|value of zoikorum|selling points?)\b",
+            re.I),
+        "intent": "general",
+        "answer": ("Zoikorum's advantages come from how the work is governed. Professionals are verified before "
+                   "their profile is published, work runs on a contract with milestones, the buyer's money stays in "
+                   "escrow until each milestone is accepted, and every action is recorded in an audit-grade ledger. "
+                   "AI helps you search, draft and explain, while people and policy make the decisions."),
+        "sections": [("What makes it different", [
+            "Verification before a professional's profile is published.",
+            "Contract-required work with agreed milestones.",
+            "Escrow releases money only on the buyer's acceptance.",
+            "An audit-grade record of every action."])],
+        "suggestions": ["How are payments protected?", "How does verification work?",
+                        "How much does Zoikorum cost?"],
+    },
+    {
+        "pattern": re.compile(
+            r"\b(?:is (?:zoikorum|it|this platform|the platform) (?:safe|secure|legit|trustworthy|reliable)|"
+            r"is (?:zoikorum|it) a scam|is (?:zoikorum|it) (?:real|genuine)|"
+            r"can i trust (?:zoikorum|it|this platform)|protect (?:my|our) (?:money|funds|payments?|card)|"
+            r"keep (?:my|our) (?:money|funds) safe|is my money safe|"
+            r"how (?:safe|secure) is (?:zoikorum|it|this platform)|is it safe to pay)\b", re.I),
+        "intent": "trust_verification",
+        "answer": ("Payments are protected by escrow. The buyer funds a milestone, the money is held for that "
+                   "engagement, and it is released only after the buyer accepts the delivered work. Verification "
+                   "happens before a profile is published, card data is tokenised by the payment partner, and a "
+                   "dispute freezes the affected funds until it is resolved."),
+        "sections": [("How your money is protected", [
+            "Milestone funds are held in escrow, not paid out on request.",
+            "Release happens milestone by milestone after acceptance.",
+            "A dispute freezes the affected milestone funds.",
+            "Card details are tokenised by the payment partner."])],
+        "suggestions": ["How are payments protected?", "What happens if a dispute is raised?",
+                        "How does verification work?"],
+    },
+    {
+        "pattern": re.compile(
+            r"\b(?:who (?:owns|runs|founded|created|built|is behind) zoikorum|"
+            r"where is zoikorum (?:based|located|headquartered)|zoikorum (?:headquarters|hq)|"
+            r"is zoikorum (?:a )?(?:real )?(?:company|business|startup))\b", re.I),
+        "intent": "general",
+        "answer": ("Zoikorum is a governed marketplace for professional services. Company, contact and legal "
+                   "details are published in the footer and the Help Center; I can only explain published "
+                   "information and cannot confirm anything that is not published there."),
+        "sections": [("About Zoikorum", [
+            "It is a governed professional-services marketplace.",
+            "Company and legal details are in the footer and Help Center.",
+            "Ask about how finding professionals, contracts, payments or verification work."])],
+        "suggestions": ["What is Zoikorum?", "What are the advantages of Zoikorum?",
+                        "How do I contact support?"],
+    },
+    {
+        "pattern": re.compile(
+            r"\b(?:join (?:zoikorum )?as a professional|become a (?:professional|seller|freelancer|provider|consultant)|"
+            r"professional onboarding|sell (?:my )?services|create a professional account|publish my profile)\b", re.I),
         "intent": "professional_onboarding",
         "answer": ("Create a professional account, complete identity and credential verification, then publish your "
                    "profile and offerings. A verification provider or compliance reviewer checks the evidence; AI "
@@ -233,7 +292,8 @@ FAQ_REPLIES = [
     },
     {
         "pattern": re.compile(
-            r"\b(?:delete (?:my )?account|close (?:my )?account|erase (?:my )?account)\b", re.I),
+            r"\b(?:delete (?:my )?account|close (?:my )?account|erase (?:my )?account|"
+            r"cancel (?:my )?account)\b", re.I),
         "intent": "account_help",
         "answer": ("Open Settings -> Privacy & data and choose Delete my account. The request is scheduled after a "
                    "14-day cooling-off period and can be cancelled. It is blocked while engagements, disputes or "
@@ -309,7 +369,7 @@ FAQ_REPLIES = [
     },
     {
         "pattern": re.compile(
-            r"\b(?:two-step|two step|2fa|authenticator|recovery codes?|passkeys?|"
+            r"\b(?:two-step|two step|two factor|two-factor|2fa|mfa|authenticator|recovery codes?|passkeys?|"
             r"lost (?:my )?(?:phone|authenticator)|security settings|signed-in devices|"
             r"sign out (?:a |this )?device|continue with google|continue with microsoft|"
             r"sign in (?:with )?(?:my )?google|sign in (?:with )?(?:my )?microsoft|"
@@ -379,6 +439,8 @@ FAQ_REPLIES = [
         "pattern": re.compile(
             r"\b(?:verification|verified professional|trust tier|trust score|trust light|trust lights|"
             r"who verifies|how does verification work|get verified|become verified|verify my profile|"
+            r"verify (?:my )?(?:account|identity|id)|identity verification|"
+            r"how long (?:does|do) (?:it take to )?(?:get |become )?verif|how long (?:does|do) verification|"
             r"tier (?:a|b|c)|green light|amber light|red light|"
             r"what (?:does|do) (?:the )?(?:green|amber|red) (?:mean|light))\b", re.I),
         "intent": "trust_verification",
@@ -401,6 +463,8 @@ FAQ_REPLIES = [
         "pattern": re.compile(
             r"\b(?:professionals? (?:tab|section|page)|professional (?:dashboard|workspace|area)|"
             r"provider (?:dashboard|workspace|area)|what(?:'s| is) (?:in )?the professionals? (?:tab|section|page)|"
+            r"difference between (?:a )?(?:buyer|client|customer) and (?:a )?(?:professional|seller|provider)|"
+            r"buyer (?:vs|versus) professional|"
             r"explain (?:me )?(?:about )?(?:the )?professionals? (?:tab|section|page))\b", re.I),
         "intent": "enterprise_discovery",
         "answer": ("The Professionals area has two sides. Buyers use it to find, filter, save and compare verified "
@@ -468,7 +532,7 @@ FAQ_REPLIES = [
             r"hire (?:a |the )?professional|hire someone|how do i hire|start a project|post a project|"
             r"need (?:a |the )?professional|looking for (?:a |the )?professional|"
             r"brief|how many professionals|how many can i (?:request|send)|"
-            r"how do (?:requests|proposals) work)\b", re.I),
+            r"how do (?:requests and proposals|requests|proposals) work)\b", re.I),
         "intent": "contracts_milestones",
         "answer": ("Open a verified professional's profile or a search result and choose Request proposal. Describe "
                    "the work, deliverables and budget; the professional answers with a proposal you can compare, "
@@ -513,7 +577,8 @@ FAQ_REPLIES = [
     {
         "pattern": re.compile(
             r"\b(?:accept (?:the )?(?:work|delivery|milestone)|approve (?:the )?(?:work|delivery|milestone)|"
-            r"request (?:a )?revision|revision request|request (?:a )?changes?|ask for (?:a )?changes?|"
+            r"request (?:a )?revision|ask for (?:a )?revision|revision request|"
+            r"request (?:a )?changes?|ask for (?:a )?changes?|"
             r"changes to the (?:work|deliverable)|revise (?:the )?work|deliverable|"
             r"late delivery|work is late)\b", re.I),
         "intent": "contracts_milestones",
@@ -530,7 +595,8 @@ FAQ_REPLIES = [
     {
         "pattern": re.compile(
             r"\b(?:cancel (?:a |the |my )?(?:contract|engagement)|end (?:a |the |my )?(?:contract|engagement)|"
-            r"terminate (?:a |the |my )?(?:contract|engagement)|how do i terminate|termination)\b", re.I),
+            r"terminate (?:a |the |my )?(?:contract|engagement)|how do i terminate|termination|"
+            r"how (?:do|can) i cancel)\b", re.I),
         "intent": "contracts_milestones",
         "answer": ("If no money is held in escrow, the professional or the buyer's requester or approver can end the "
                    "engagement directly. If funds are held, send the other side a request to end it by agreement; "
@@ -560,7 +626,9 @@ FAQ_REPLIES = [
     {
         "pattern": re.compile(
             r"\b(?:contract|engagement|what is an engagement|change order|terms change|"
-            r"when does work start|milestones?|engagement terms)\b", re.I),
+            r"when does work start|milestones?|engagement terms|payment terms|payment schedule|"
+            r"when do i (?:pay|have to pay)|how do i pay the professional|"
+            r"what happens after i accept a proposal|what happens when i accept a proposal)\b", re.I),
         "intent": "contracts_milestones",
         "answer": ("Work starts after the contract is signed and the first milestone is funded. The buyer signs "
                    "first and the professional countersigns, each with a fresh two-step check. Terms change only "
@@ -586,6 +654,26 @@ FAQ_REPLIES = [
             "Download invoices and receipts from Payments & Protection."])],
         "suggestions": ["What happens in a dispute?", "How are payments protected?",
                         "When is the professional paid?"],
+    },
+    {
+        "pattern": re.compile(
+            r"\b(?:what (?:happens )?if (?:the )?(?:professional|freelancer|provider|seller) "
+            r"(?:does not|doesn't|won't|fails to) (?:deliver|complete|finish)|"
+            r"(?:work|delivery) is (?:not delivered|not received|missing)|"
+            r"not (?:happy|satisfied) with (?:the )?(?:work|delivery|result)|"
+            r"what if i(?:'m| am) not (?:happy|satisfied)|reject (?:the )?(?:work|delivery)|"
+            r"refuse to accept)\b", re.I),
+        "intent": "disputes_public",
+        "answer": ("Do not accept a milestone that does not match the agreed deliverables; request a revision first "
+                   "so the changes stay on the engagement record. If the professional still does not deliver, raise "
+                   "a dispute from the engagement: the affected milestone funds are frozen while a mediator reviews "
+                   "the evidence and records a decision."),
+        "sections": [("If work is missing or not as agreed", [
+            "Request a revision before accepting the milestone.",
+            "If the professional does not deliver, raise a dispute from the engagement.",
+            "The affected milestone funds stay frozen until a mediator decides."])],
+        "suggestions": ["What happens in a dispute?", "How are payments protected?",
+                        "How do I ask for a revision?"],
     },
     {
         "pattern": re.compile(
@@ -627,7 +715,8 @@ FAQ_REPLIES = [
             r"\b(?:platform fee|fees?|commission|how much (?:does|do) (?:zoikorum|you) charge|"
             r"pricing|cost|free|membership|subscription|sign-up fee|joining fee|how much to join|"
             r"charge|charges|do you charge|pay to join|cost to join|set my rate|set my price|set my rates|"
-            r"hourly rate|fixed price|pricing model|charge per hour|how much should i charge|rate card)\b", re.I),
+            r"hourly rate|fixed price|pricing model|charge per hour|how much should i charge|rate card|"
+            r"how (?:does|do) (?:zoikorum|you) make money|revenue model)\b", re.I),
         "intent": "pricing_public",
         "answer": ("The price for the work is agreed in the proposal and contract, and any platform fee is shown "
                    "there before you commit. Professionals set their own price and pricing model, such as fixed "

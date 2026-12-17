@@ -87,6 +87,50 @@ def test_general_platform_questions_use_the_overview():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(("message", "intent"), [
+    ("advantages of zoikorum", "general"),
+    ("what are the advantages of zoikorum", "general"),
+    ("benefits of using zoikorum", "general"),
+    ("what are the benefits", "general"),
+    ("why should i choose zoikorum", "general"),
+    ("why zoikorum", "general"),
+    ("what makes zoikorum different", "general"),
+    ("what makes zoikorum better", "general"),
+    ("why is zoikorum better", "general"),
+    ("how secure is zoikorum", "trust_verification"),
+    ("is zoikorum legit", "trust_verification"),
+    ("is zoikorum a scam", "trust_verification"),
+    ("how do you protect my money", "trust_verification"),
+    ("is zoikorum safe", "trust_verification"),
+    ("who owns zoikorum", "general"),
+    ("features of zoikorum", "general"),
+    ("how does zoikorum make money", "pricing_public"),
+    ("how do i verify my account", "trust_verification"),
+    ("how do i enable two factor authentication", "account_help"),
+    ("what are the payment terms", "contracts_milestones"),
+    ("how do i become a seller", "professional_onboarding"),
+    ("how do i cancel", "contracts_milestones"),
+    ("what happens if the professional does not deliver", "disputes_public"),
+    ("what if i am not happy with the work", "disputes_public"),
+])
+def test_advantage_and_safety_questions_have_an_instant_answer(message: str, intent: str):
+    entry = service._match_faq(message)
+    assert entry is not None, message
+    assert entry["intent"] == intent, message
+
+
+@pytest.mark.unit
+def test_advantage_answer_lists_concrete_benefits_not_the_generic_overview():
+    entry = service._match_faq("advantages of zoikorum")
+    assert entry is not None
+    assert entry is not service.GENERAL_FAQ
+    answer = entry["answer"].lower()
+    for point in ("verif", "escrow", "audit"):
+        assert point in answer, point
+    assert entry["sections"][0][0] == "What makes it different"
+
+
+@pytest.mark.unit
 def test_chat_fallback_models_include_the_production_model():
     assert "qwen2.5:0.5b" in service.CHAT_FALLBACK_MODELS
 
