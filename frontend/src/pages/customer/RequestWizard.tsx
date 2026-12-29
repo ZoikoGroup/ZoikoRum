@@ -3,7 +3,7 @@ import { briefApi } from '../../api/briefs'
 import { savedApi, type SavedProfessional } from '../../api/saved'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { orgApi, type Organization, type CostCenter, type LegalEntity } from '../../api/orgs'
-import { CURRENCIES, LABEL, proApi, taxonomyApi, toMinor, type PublicProfile } from '../../api/professional'
+import { CURRENCIES, LABEL, proApi, taxonomyApi, type PublicProfile } from '../../api/professional'
 import {
   MAX_REQUEST_PROFESSIONALS,
   budgetText, CADENCES, DEPENDENCIES, DURATION_LABEL, DURATIONS, PRICING_PREFS, proposalApi,
@@ -12,11 +12,13 @@ import {
 import { DOC_ACCEPT, toUpload, type Upload } from '../../api/files'
 import { Avatar, Icon } from '../../components/dashboard'
 import { PortalHeader } from '../../components/portal'
+import { COUNTRIES } from '../Join'
 import { TrustLight } from '../../components/TrustLight'
 import { DraftSaved, ResumeDraft } from '../../components/ResumeDraft'
 import { ErrorAlert, Field } from '../../components/ui'
 import { PriceGuide } from '../../components/PriceGuide'
 import { useAuth } from '../../auth/AuthContext'
+import { toMajor, toMinor } from '../../lib/currencies'
 import { clearDraft, readDraft, useAutosave } from '../../lib/autosave'
 
 /* Request Proposal flow (RFP wireframe s.3–10): context → scope → commercial → governance → review & send.
@@ -29,6 +31,7 @@ const today = () => new Date().toISOString().slice(0, 10)
 interface Form {
   service: string; engagementType: EngagementType; businessContext: string; objective: string; details: string
   desiredStartDate: string; estimatedDuration: Duration; deliveryMode: 'REMOTE' | 'ONSITE' | 'HYBRID'; location: string
+  workCountry?: string  // empty: the organisation's own country
   budgetOn: boolean; budgetMin: string; budgetMax: string; currency: string; ndaRequired: boolean; attachments: Upload[]
   deliverables: string[]; dependencies: Dependency[]; pricingPreferences: PricingPreference[]; paymentCadence: PaymentCadence | ''
   successDefinition: string; successMeasures: string[]  // "What does done look like" / "How will it be measured" (optional)
@@ -90,9 +93,9 @@ export default function RequestWizard() {
         // "Request again" keeps the earlier scope (RFP s.16: re-request with preserved scope).
         ...x, service: previous.service, engagementType: previous.engagementType, businessContext: previous.businessContext ?? '',
         objective: previous.objective ?? '', details: previous.details ?? '', estimatedDuration: previous.estimatedDuration,
-        deliveryMode: previous.deliveryMode, location: previous.location ?? '', ndaRequired: previous.ndaRequired,
-        budgetOn: !!previous.budget, budgetMin: previous.budget?.minMinor ? String(previous.budget.minMinor / 100) : '',
-        budgetMax: previous.budget ? String(previous.budget.maxMinor / 100) : '', currency: previous.budget?.currency ?? x.currency,
+        deliveryMode: previous.deliveryMode, location: previous.location ?? '', workCountry: previous.workCountry ?? '', ndaRequired: previous.ndaRequired,
+        budgetOn: !!previous.budget, budgetMin: previous.budget?.minMinor ? toMajor(previous.budget.minMinor, previous.budget.currency) : '',
+        budgetMax: previous.budget ? toMajor(previous.budget.maxMinor, previous.budget.currency) : '', currency: previous.budget?.currency ?? x.currency,
         deliverables: previous.deliverables, dependencies: previous.dependencies, pricingPreferences: previous.pricingPreferences,
         paymentCadence: previous.paymentCadence ?? '',
         successDefinition: previous.successCriteria?.definition ?? '', successMeasures: previous.successCriteria?.measures ?? [],
@@ -114,7 +117,7 @@ export default function RequestWizard() {
       const b = all.find((x) => x.id === briefId)
       if (b) setF((x) => ({ ...x, service: b.service, objective: b.objective, details: b.details || x.details,
         estimatedDuration: (b.estimatedDuration as Form['estimatedDuration']) ?? x.estimatedDuration,
-        budgetOn: !!b.budget, budgetMax: b.budget ? String(b.budget.maxMinor / 100) : x.budgetMax, currency: b.budget?.currency ?? x.currency }))
+        budgetOn: !!b.budget, budgetMax: b.budget ? toMajor(b.budget.maxMinor, b.budget.currency) : x.budgetMax, currency: b.budget?.currency ?? x.currency }))
     }).catch(() => {})
   }, [org, briefId])
   useEffect(() => {
@@ -182,7 +185,8 @@ export default function RequestWizard() {
         engagementType: f.engagementType, businessContext: f.businessContext || null, objective: f.objective.trim(), details: f.details.trim(),
         desiredStartDate: f.desiredStartDate, estimatedDuration: f.estimatedDuration, deliveryMode: f.deliveryMode,
         location: f.deliveryMode === 'REMOTE' ? null : f.location.trim(),
-        budget: f.budgetOn ? { minMinor: f.budgetMin ? toMinor(f.budgetMin) : null, maxMinor: toMinor(f.budgetMax), currency: f.currency } : null,
+        workCountry: f.deliveryMode === 'REMOTE' ? null : f.workCountry || null,
+        budget: f.budgetOn ? { minMinor: f.budgetMin ? toMinor(f.budgetMin, f.currency) : null, maxMinor: toMinor(f.budgetMax, f.currency), currency: f.currency } : null,
         ndaRequired: f.ndaRequired, attachments: f.attachments, deliverables: f.deliverables,
         customDeliverables: f.deliverables.filter((d) => !templates.includes(d)), dependencies: f.dependencies,
         pricingPreferences: f.pricingPreferences, paymentCadence: f.paymentCadence || null,
@@ -295,6 +299,8 @@ export default function RequestWizard() {
               <Field label="Delivery" id="w-mode"><select id="w-mode" className="input" value={f.deliveryMode} onChange={(e) => set('deliveryMode', e.target.value as Form['deliveryMode'])}>
                 <option value="REMOTE">Remote</option><option value="ONSITE">On-site</option><option value="HYBRID">Hybrid</option></select></Field>
               {f.deliveryMode !== 'REMOTE' && <Field label="Location" id="w-loc"><input id="w-loc" className="input" value={f.location} maxLength={200} onChange={(e) => set('location', e.target.value)} placeholder="City, country" /></Field>}
+              {f.deliveryMode !== 'REMOTE' && <Field label="Country of the work" id="w-country"><select id="w-country" className="input" value={f.workCountry ?? ''} onChange={(e) => set('workCountry', e.target.value)}>
+                <option value="">Same as your organisation</option>{COUNTRIES.map(([c, n]) => <option key={c} value={c}>{n}</option>)}</select></Field>}
             </div>
             <div className="field"><span className="label">Attachments (optional, up to 3)</span>
               {f.attachments.map((a) => <div key={a.sha256} className="file-row"><Icon name="request" /><span>{a.name}</span>
@@ -354,9 +360,9 @@ export default function RequestWizard() {
               {f.details || <span className="muted">No extra details</span>}<br />
               {(f.successDefinition ?? '').trim() && <>Done looks like: {f.successDefinition}<br /></>}
               {measures.length > 0 && <>Measured by: {measures.join(' · ')}<br /></>}
-              Start {f.desiredStartDate} · {DURATION_LABEL[f.estimatedDuration]} · {LABEL[f.deliveryMode]}{f.location ? ` (${f.location})` : ''}
+              Start {f.desiredStartDate} · {DURATION_LABEL[f.estimatedDuration]} · {LABEL[f.deliveryMode]}{f.deliveryMode !== 'REMOTE' && f.location ? ` (${[f.location, f.workCountry].filter(Boolean).join(', ')})` : ''}
               {f.attachments.length > 0 && <><br />{f.attachments.length} attachment{f.attachments.length > 1 ? 's' : ''}</>}</p>)}
-            {review('Commercial preferences', 2, <p className="small">{f.budgetOn && f.budgetMax ? budgetText({ minMinor: f.budgetMin ? toMinor(f.budgetMin) : null, maxMinor: toMinor(f.budgetMax), currency: f.currency }) : 'Open to proposal'}
+            {review('Commercial preferences', 2, <p className="small">{f.budgetOn && f.budgetMax ? budgetText({ minMinor: f.budgetMin ? toMinor(f.budgetMin, f.currency) : null, maxMinor: toMinor(f.budgetMax, f.currency), currency: f.currency }) : 'Open to proposal'}
               {f.pricingPreferences.length > 0 && ` · Prefers ${f.pricingPreferences.map((p) => PRICING_PREFS.find(([v]) => v === p)?.[1]).join(' / ')}`}
               {f.paymentCadence && ` · ${CADENCES.find(([v]) => v === f.paymentCadence)?.[1]} payments`}
               {f.ndaRequired && ' · NDA required'}</p>)}
@@ -385,7 +391,7 @@ export default function RequestWizard() {
               <dt>Service</dt><dd>{f.service || '—'}</dd>
               <dt>Type</dt><dd>{LABEL[f.engagementType]}</dd>
               <dt>Start</dt><dd>{f.desiredStartDate || '—'}</dd>
-              <dt>Budget</dt><dd>{f.budgetOn && f.budgetMax ? budgetText({ minMinor: f.budgetMin ? toMinor(f.budgetMin) : null, maxMinor: toMinor(f.budgetMax), currency: f.currency }) : 'Open'}</dd>
+              <dt>Budget</dt><dd>{f.budgetOn && f.budgetMax ? budgetText({ minMinor: f.budgetMin ? toMinor(f.budgetMin, f.currency) : null, maxMinor: toMinor(f.budgetMax, f.currency), currency: f.currency }) : 'Open'}</dd>
             </dl>
           </section>
           <section className="card panel"><div className="panel-head"><h2>What happens next</h2></div>

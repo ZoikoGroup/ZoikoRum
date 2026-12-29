@@ -10,6 +10,7 @@ from __future__ import annotations
 APPEND_ONLY_TABLES: tuple[str, ...] = (
     "audit.audit_records",
     "escrow.ledger_entries",
+    "escrow.fee_schedules",
     "dispute.evidence_items",
     "verification.evidence_items",
     "verification.provider_events",

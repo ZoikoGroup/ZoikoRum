@@ -11,14 +11,7 @@ from __future__ import annotations
 from decimal import ROUND_CEILING, Decimal
 
 from zoikorum.config import get_settings
-
-# ISO 4217 minor units for currencies that do not use two decimals.
-_EXPONENT = {"JPY": 0, "KRW": 0, "VND": 0, "CLP": 0, "ISK": 0, "UGX": 0, "XOF": 0, "XAF": 0,
-             "KWD": 3, "BHD": 3, "OMR": 3, "JOD": 3, "TND": 3}
-
-
-def _exponent(currency: str) -> int:
-    return _EXPONENT.get(currency.upper(), 2)
+from zoikorum.shared.currencies import major, minor_digits
 
 
 def convert(amount_minor: int, currency: str, to_currency: str) -> int | None:
@@ -30,9 +23,8 @@ def convert(amount_minor: int, currency: str, to_currency: str) -> int | None:
     rates = {k.upper(): Decimal(str(v)) for k, v in s.fx_rates.items()}
     if currency not in rates or to_currency not in rates or rates[currency] <= 0 or rates[to_currency] <= 0:
         return None
-    major = Decimal(amount_minor) / (Decimal(10) ** _exponent(currency))
-    converted = major / rates[currency] * rates[to_currency] * (1 + Decimal(s.fx_margin_bps) / 10_000)
-    return int((converted * (Decimal(10) ** _exponent(to_currency))).to_integral_value(rounding=ROUND_CEILING))
+    converted = major(amount_minor, currency) / rates[currency] * rates[to_currency] * (1 + Decimal(s.fx_margin_bps) / 10_000)
+    return int((converted * (Decimal(10) ** minor_digits(to_currency))).to_integral_value(rounding=ROUND_CEILING))
 
 
 def within_limit(amount_minor: int, currency: str | None, limit_minor: int, limit_currency: str) -> bool:

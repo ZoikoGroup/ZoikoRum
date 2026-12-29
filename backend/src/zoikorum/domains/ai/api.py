@@ -14,6 +14,7 @@ from zoikorum.domains.contract import facade as contract
 from zoikorum.domains.dispute import facade as dispute
 from zoikorum.shared.auth import CurrentActor
 from zoikorum.shared.capabilities import Cap
+from zoikorum.shared.currencies import money_text
 from zoikorum.shared.db import DbSession
 from zoikorum.shared.http import enforce_budget, page_of, paginate
 from zoikorum.shared.errors import NotFound, Conflict
@@ -79,7 +80,7 @@ async def contract_summary(body: ContractIn, actor: CurrentActor, session: DbSes
     if not c or (not await buyer.get_member_roles(session, c.organization_id, actor.identity_id) and (not pro or pro.identity_id != actor.identity_id)):
         raise NotFound("Contract not found")
     facts = await contract.assistance_terms(session, c.id)
-    fallback = f"{c.reference}, version {c.contract_version}\nValue: {c.currency} {c.total_minor / 100:.2f}\n" + "\n".join(f"Milestone {m.sequence}: {m.title}; {m.currency} {m.amount_minor / 100:.2f}; due {m.due_date or 'not specified'}" for m in c.milestones)
+    fallback = f"{c.reference}, version {c.contract_version}\nValue: {money_text(c.total_minor, c.currency)}\n" + "\n".join(f"Milestone {m.sequence}: {m.title}; {money_text(m.amount_minor, m.currency)}; due {m.due_date or 'not specified'}" for m in c.milestones)
     return {**await service.infer(session, actor.identity_id, "contract-summary", c.id, facts, fallback), "documentHash": c.terms_hash}
 
 

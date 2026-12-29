@@ -10,6 +10,7 @@ from zoikorum.config import get_settings
 from zoikorum.shared.currencies import is_iso_currency
 from zoikorum.shared.money import MoneyDTO
 from zoikorum.shared.uploads import StoredFileOut, UploadIn
+from zoikorum.shared.validation import iso_codes
 
 EngagementType = Literal["ADVISORY", "PROJECT", "RETAINER", "FRACTIONAL"]
 Duration = Literal["ONE_TWO_WEEKS", "THREE_SIX_WEEKS", "TWO_THREE_MONTHS", "THREE_SIX_MONTHS", "ONGOING"]
@@ -80,6 +81,7 @@ class RequestIn(BaseModel):
     budget: Budget | None = None
     deliveryMode: Literal["REMOTE", "ONSITE", "HYBRID"] = "REMOTE"
     location: str | None = Field(default=None, max_length=200)
+    workCountry: str | None = None  # on-site or hybrid work: the country of that location (empty: the buyer's)
     ndaRequired: bool = False
     attachments: list[UploadIn] = Field(default_factory=list, max_length=3)  # PDF, Word, Excel, CSV, JPG or PNG
     deliverables: list[str] = Field(default_factory=list, max_length=15)
@@ -106,6 +108,7 @@ class RequestIn(BaseModel):
             raise ValueError("a service offering belongs to one professional")
         if self.deliveryMode != "REMOTE" and not (self.location or "").strip():
             raise ValueError("location is required for on-site or hybrid work")
+        self.workCountry = iso_codes([self.workCountry], "country")[0] if self.workCountry and self.deliveryMode != "REMOTE" else None
         return self
 
 
@@ -155,6 +158,7 @@ class RequestOut(BaseModel):
     objective: str | None
     details: str | None
     location: str | None
+    workCountry: str | None = None
     attachments: list[StoredFileOut]
     desiredStartDate: date
     estimatedDuration: str
@@ -319,6 +323,17 @@ class Delta(BaseModel):
     status: Literal["MATCH", "WITHIN", "ABOVE", "BELOW", "EARLIER", "LATER", "CHANGED"]
 
 
+class FeeQuoteOut(BaseModel):
+    """The platform fee fixed when the proposal was sent. A later fee change does not alter it."""
+    reference: str  # ZK-FEE-...: the same on the payment, invoice and payout
+    version: int  # the fee schedule
+    payer: Literal["BUYER", "PROFESSIONAL"]
+    rateBps: int
+    fee: MoneyDTO
+    buyerTotal: MoneyDTO  # what the buyer pays in all
+    professionalNet: MoneyDTO  # what the professional receives in all
+
+
 class ProposalOut(BaseModel):
     id: uuid.UUID
     requestId: uuid.UUID
@@ -334,6 +349,7 @@ class ProposalOut(BaseModel):
     pricingModel: str
     currency: str
     total: MoneyDTO
+    feeQuote: FeeQuoteOut | None = None  # null: not sent yet, or sent before fee schedules
     startDate: date | None
     endDate: date | None
     assumptions: list[str]

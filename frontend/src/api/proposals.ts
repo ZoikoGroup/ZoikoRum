@@ -1,6 +1,6 @@
 import { allPages, api } from './client'
 import type { StoredFile, Upload } from './files'
-import type { Money } from './orgs'
+import { formatMoney, type Money } from './orgs'
 
 /* Requests & proposals (Step 6). A buyer sends one requirement to 1–3 chosen professionals; each answers with a
    structured proposal or declines. Commercial actions carry an Idempotency-Key so a double click never doubles up. */
@@ -63,6 +63,7 @@ export interface ProposalRequest {
   objective: string | null
   details: string | null
   location: string | null
+  workCountry?: string | null  // on-site or hybrid work; empty means the buyer organisation's country
   attachments: StoredFile[]
   desiredStartDate: string
   estimatedDuration: Duration
@@ -106,6 +107,7 @@ export interface RequestInput {
   budget?: Budget | null
   deliveryMode: 'REMOTE' | 'ONSITE' | 'HYBRID'
   location?: string | null
+  workCountry?: string | null
   ndaRequired: boolean
   attachments: Upload[]
   deliverables: string[]
@@ -139,6 +141,7 @@ export interface ProposalInput {
   validUntil: string | null
 }
 
+export interface FeeQuote { reference: string; version: number; payer: 'BUYER' | 'PROFESSIONAL'; rateBps: number; fee: Money; buyerTotal: Money; professionalNet: Money }
 export interface Proposal extends Omit<ProposalInput, 'scopeChanges'> {
   attachments?: StoredFile[]  // portfolio items / supporting documents
   scopeChanges?: ScopeChange[]
@@ -151,6 +154,7 @@ export interface Proposal extends Omit<ProposalInput, 'scopeChanges'> {
   professional: ProfessionalBrief
   status: ProposalStatus
   total: Money
+  feeQuote?: FeeQuote | null  // fixed when the proposal was sent
   expired: boolean
   revisionRequests: { at: string; changes: { field: string; requested: string }[]; note: string | null }[]
   revisionCount: number
@@ -249,6 +253,6 @@ export const PROPOSAL_STATUS: Record<ProposalStatus, { label: string; tone: '' |
 
 export function budgetText(b: Budget | null): string {
   if (!b) return 'Open to proposal'
-  const f = (m: number) => new Intl.NumberFormat(undefined, { style: 'currency', currency: b.currency, maximumFractionDigits: 0 }).format(m / 100)
+  const f = (amountMinor: number) => formatMoney({ amountMinor, currency: b.currency })
   return b.minMinor ? `${f(b.minMinor)} – ${f(b.maxMinor)}` : `Up to ${f(b.maxMinor)}`
 }

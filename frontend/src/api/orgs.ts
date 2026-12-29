@@ -1,4 +1,5 @@
 import { api } from './client'
+import { fromMinor, minorDigits } from '../lib/currencies'
 
 export interface Money {
   amountMinor: number
@@ -203,5 +204,7 @@ export const firmApi = {
 export function formatMoney(m: Money | null | undefined): string {
   if (!m) return '—'
   if (!/^[A-Z]{3}$/.test(m.currency ?? '')) return (m.amountMinor / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency: m.currency, maximumFractionDigits: 0 }).format(m.amountMinor / 100)
+  const amount = fromMinor(m.amountMinor, m.currency)
+  const digits = Number.isInteger(amount) ? 0 : minorDigits(m.currency)  // cents only when there are any
+  return new Intl.NumberFormat(undefined, { style: 'currency', currency: m.currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)
 }

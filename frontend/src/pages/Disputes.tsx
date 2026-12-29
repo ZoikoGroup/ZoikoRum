@@ -1,3 +1,4 @@
+import { formatDeadline } from '../lib/deadlines'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import type { Contract } from '../api/contracts'
@@ -21,6 +22,7 @@ import { ErrorAlert, useDialog, useStepUp, Loading } from '../components/ui'
 import { DisputeAppealPanel } from '../components/DisputeAppeal'
 import { AIAssistance } from '../components/AIAssistance'
 import { formatCurrencies } from '../lib/money'
+import { toMajor, toMinor } from '../lib/currencies'
 
 /* Disputes (Dispute Resolution doc): neutral language, structured steps, the money frozen until a decision is executed. */
 
@@ -148,13 +150,13 @@ export function DisputesPage({ role }: { role: 'buyer' | 'professional' | 'opera
 function useAllocation(d: Dispute) {
   const [outcome, setOutcome] = useState<DisputeOutcome>(d.desiredOutcome)
   const [extendDays, setExtendDays] = useState('14')
-  const [release, setRelease] = useState<Record<string, string>>(Object.fromEntries(d.milestones.map((m) => [m.id, String(m.amount.amountMinor / 200)])))
+  const [release, setRelease] = useState<Record<string, string>>(Object.fromEntries(d.milestones.map((m) => [m.id, toMajor(Math.round(m.amount.amountMinor / 2), m.amount.currency)])))
   const build = (): RawAllocation[] => {
     if (NO_MONEY.includes(outcome)) return []
     return d.milestones.map((m) => {
       const total = m.amount.amountMinor
       const r = outcome === 'FULL_RELEASE' ? total : outcome === 'FULL_REFUND' || outcome === 'TERMINATION' ? 0
-        : Math.min(total, Math.max(0, Math.round(Number(release[m.id] || 0) * 100)))
+        : Math.min(total, Math.max(0, toMinor(release[m.id] || 0, m.amount.currency)))
       return { milestoneId: m.id, releaseMinor: r, refundMinor: total - r }
     })
   }
@@ -209,7 +211,7 @@ export function DisputeDetail() {
       <PortalHeader eyebrow={<Link to={party ? (d.viewerRole === 'BUYER' ? '/app/disputes' : '/app/professional/disputes') : '/platform-admin/dispute-resolution'}>← Disputes</Link>}
         title={`Dispute ${d.reference}`}
         subtitle={<>Engagement {d.contractReference} · <span className="badge">{CATEGORY_LABEL[d.category]}</span> <span className={`badge ${ph.tone}`}>{ph.label}</span>
-          {deadline && <> · <Icon name="clock" /> {timeLeft(deadline)}</>}</>}
+          {deadline && <> · <Icon name="clock" /> {timeLeft(deadline)} · {formatDeadline(deadline, d.timeZone)}</>}</>}
         actions={<ExportPack label="Case record" fileStem={`${d.reference}-record`} fetchPack={(f) => disputeApi.record(d.id, f === 'csv' ? 'json' : f)} onError={setError} formats={['pdf', 'json']} />} />
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
       <ErrorAlert error={error} />
@@ -411,7 +413,7 @@ function MediationPanel({ d, busy, party, onAnswer, onAssignSelf, onRecommend, o
         <p className="small" style={{ whiteSpace: 'pre-wrap' }}>{r.summary}</p>
         {r.citations.length > 0 && <p className="muted small">Cites: {r.citations.join('; ')}</p>}
         <p className="muted small">Accepted by: {r.acceptedBy?.map((p) => PARTY[p]).join(', ') || 'nobody yet'}{r.rejectedBy?.length ? ` · Declined by: ${r.rejectedBy.map((p) => PARTY[p]).join(', ')}` : ''}</p>
-        {r.binding && <p className="small"><span className="badge warn">Binding</span> Becomes the decision on {r.challengeEndsAt ? new Date(r.challengeEndsAt).toLocaleDateString() : '—'} unless a party appeals.</p>}
+        {r.binding && <p className="small"><span className="badge warn">Binding</span> Becomes the decision after {r.challengeEndsAt ? formatDeadline(r.challengeEndsAt, d.timeZone) : '—'} unless a party appeals.</p>}
         {r.setAside && <p className="small"><span className="badge">Set aside on appeal</span></p>}
         {party && !answered && !r.setAside && <div className="row">
           <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => onAnswer(true)}>Accept recommendation</button>
@@ -538,7 +540,7 @@ function ProvisionalCard({ d }: { d: Dispute }) {
   return (
     <section className="card panel decision-card">
       <div className="panel-head"><h2>{p.path === 'MEDIATION' ? 'Binding recommendation' : 'Enterprise admin decision'}</h2>
-        <span className={`badge ${p.appealed ? '' : 'warn'}`}>{p.appealed ? 'Under appeal' : `Takes effect ${new Date(p.challengeEndsAt).toLocaleDateString()}`}</span></div>
+        <span className={`badge ${p.appealed ? '' : 'warn'}`}>{p.appealed ? 'Under appeal' : `Takes effect after ${formatDeadline(p.challengeEndsAt, d.timeZone)}`}</span></div>
       <p><strong>{OUTCOME_LABEL[p.outcome]}.</strong> {p.summary}</p>
       {p.allocations.some((a) => a.releaseMinor || a.refundMinor) && <ul className="why">{p.allocations.map((a) => {
         const m = d.milestones.find((x) => x.id === a.milestoneId)

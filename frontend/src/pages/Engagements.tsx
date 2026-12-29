@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
+import { formatDeadline } from '../lib/deadlines'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTwoStepReady } from '../auth/useTwoStep'
 import { EngagementReview } from '../components/EngagementReview'
 import { AIAssistance } from '../components/AIAssistance'
@@ -12,6 +13,7 @@ import { MeetingsPanel, TasksPanel } from '../components/Collaboration'
 import { RaiseDisputeDialog } from './Disputes'
 import { FundDialog, PaymentProtectionSetup, PaymentsPanel } from '../components/EscrowPanels'
 import { formatMoney } from '../api/orgs'
+import { fromMinor, minorDigits, toMinor } from '../lib/currencies'
 import { SCOPE_CHANGE_LABEL, type ScopeChangeKind } from '../api/proposals'
 import { LABEL } from '../api/professional'
 import { FileLink } from '../components/FileLink'
@@ -105,6 +107,10 @@ export function EngagementDetail({ side }: { side: Side }) {
   const [read, setRead] = useState(false)
   const [busy, setBusy] = useState(false)
   const { run, modal } = useStepUp(setError)
+  // The button used for a decision is gone or disabled afterwards, so keyboard and screen-reader users go to the result.
+  const resultBox = useRef<HTMLDivElement>(null)
+  const [decided, setDecided] = useState(0)
+  useEffect(() => { if (decided) resultBox.current?.focus() }, [decided])
 
   const [escrow, setEscrow] = useState<Escrow | null>(null)
   const [fundFor, setFundFor] = useState<string[] | null>(null)
@@ -143,6 +149,27 @@ export function EngagementDetail({ side }: { side: Side }) {
     setBusy(true); setError(null); setNotice(null)
     try { setC(await fn()); setNotice(msg) } catch (err) { setError(err) } finally { setBusy(false) }
   }
+  /** Accept or send back a delivery. After a failure the milestone is read again before the buttons come back: the decision
+      may have been saved although the answer was lost, or someone else may have decided meanwhile. */
+  const decide = async (m: ContractMilestone, verdicts: Parameters<typeof contractApi.review>[2]) => {
+    const accepting = verdicts.every((v) => v.verdict === 'MET')
+    setBusy(true); setError(null); setNotice(null)
+    try {
+      setC(await contractApi.review(m.id, m.submissions[0]?.id, verdicts))
+      setNotice(accepting ? 'Milestone accepted. The funds are being released to the professional.' : 'Sent back to the professional with your comments.')
+      if (accepting) refreshSoon()
+    } catch (err) {
+      const now = await contractApi.get(c.id).catch(() => null)
+      if (now) setC(now)
+      const status = now?.milestones.find((x) => x.id === m.id)?.status
+      if (accepting && status === 'ACCEPTED') {
+        setNotice(`M${m.sequence} is already accepted. Nothing was accepted or paid twice, and you do not need to do anything else.`)
+        refreshSoon()
+      } else if (!accepting && status === 'REVISION_REQUESTED') {
+        setNotice(`M${m.sequence} has already been sent back for changes. You do not need to send it again.`)
+      } else setError(err)
+    } finally { setBusy(false); setDecided((n) => n + 1) }
+  }
 
   return (
     <>
@@ -154,8 +181,10 @@ export function EngagementDetail({ side }: { side: Side }) {
           <ExportPack fileStem={`${c.reference}-export-pack`} fetchPack={(f) => contractApi.evidencePack(c.id, f)} onError={setError} />
           {(c.status === 'ACTIVE' || c.status === 'DISPUTED' || (c.status === 'COMPLETED' && paymentStuck(c, escrow).size > 0)) && disputableMilestones(c, escrow).length > 0 &&
             <button className="btn btn-ghost" onClick={() => setRaising(true)}><Icon name="help" /> Raise a dispute</button>}</>} />
-      {notice && <div className="alert alert-success" role="status">{notice}</div>}
-      <ErrorAlert error={error} />
+      <div ref={resultBox} tabIndex={-1}>
+        {notice && <div className="alert alert-success" role="status">{notice}</div>}
+        <ErrorAlert error={error} />
+      </div>
       {disputes.filter((x) => OPEN_PHASES.includes(x.status)).map((x) => (
         <div key={x.id} className="attention-banner neutral"><span className="kpi-icon amber"><Icon name="lock" /></span>
           <div><strong>Dispute {x.reference} is open: {formatMoney(x.disputed)} frozen</strong>
@@ -165,7 +194,7 @@ export function EngagementDetail({ side }: { side: Side }) {
       <div className={`attention-banner ${stage === 'ACTIVE' || c.status === 'COMPLETED' ? 'ok' : ''}`}>
         <span className={`kpi-icon ${c.canSign ? 'amber' : 'green'}`}><Icon name={c.canSign ? 'contract' : 'check'} /></span>
         <div><strong>{c.nextAction}</strong>
-          {c.status === 'PENDING_SIGNATURE' && <div className="muted small">Sign by {fmtDate(c.signatureDeadline)}. The buyer signs first; the professional countersigns.</div>}
+          {c.status === 'PENDING_SIGNATURE' && <div className="muted small">Sign by {formatDeadline(c.signatureDeadline, c.terms.timeZone)}. The buyer signs first; the professional countersigns.</div>}
           {awaitingProtection && <div className="muted small">Signed {fmtDate(c.activatedAt)}. The engagement becomes active once the first funding is
             held in escrow{side === 'professional' ? ': do not start work before then.' : '.'}</div>}
           {stage === 'ACTIVE' && <div className="muted small">Activated {fmtDate(c.activatedAt)} · {pr.done} of {pr.total} milestones accepted</div>}</div>
@@ -345,12 +374,8 @@ export function EngagementDetail({ side }: { side: Side }) {
             paymentStuck={paymentStuck(c, escrow).has(m.id) && escrow?.allocations.find((x) => x.milestoneId === m.id)?.state === 'RELEASE_PENDING_APPROVAL'}
             onFund={() => setFundFor([m.id])}
             onSent={(k) => { setC(k); setError(null); setNotice('Work sent to the buyer for review.') }}
-            onReview={(verdicts) => {
-              const accepting = verdicts.every((v) => v.verdict === 'MET')
-              act(() => contractApi.review(m.id, verdicts), accepting ? 'Milestone accepted. The funds are being released to the professional.'
-                : 'Sent back to the professional with your comments.').then(() => { if (accepting) refreshSoon() })
-            }}
-            onOfferPartial={(amount, reason) => act(() => contractApi.offerPartial(m.id, amount, reason), 'Offer sent. The professional must agree before anything is released.')}
+            onReview={(verdicts) => { decide(m, verdicts) }}
+            onOfferPartial={(submissionId, amount, reason) => act(() => contractApi.offerPartial(m.id, submissionId, amount, reason), 'Offer sent. The professional must agree before anything is released.')}
             onAnswerPartial={(agree) => act(() => contractApi.answerPartial(m.id, agree), agree ? 'Agreed. The agreed amount is being released and the rest refunded.' : 'Offer declined.').then(refreshSoon)} />)}
         </>
       )}
@@ -387,6 +412,8 @@ function ChangeOrdersPanel({ c, side, busy, onPropose, onApprove, onReject }: {
   const party = side === 'buyer' ? 'BUYER' : 'PROFESSIONAL'
   const editableDeliverables = c.terms.deliverables.filter((d) =>
     c.milestones.some((m) => m.status === 'PENDING_FUNDING' && m.deliverableKeys.includes(d.key)))
+  const digits = minorDigits(c.total.currency)
+  const amountPattern = digits ? new RegExp(`^\\d+(\\.\\d{1,${digits}})?$`) : /^\d+$/
   const delta = (): Record<string, unknown> => {
     if (type === 'ADD_DELIVERABLE') return {
       milestoneId,
@@ -399,8 +426,7 @@ function ChangeOrdersPanel({ c, side, busy, onPropose, onApprove, onReject }: {
     }
     if (type === 'EXTEND_TIMELINE') return { endDate }
     const milestone = c.milestones.find((m) => m.id === milestoneId)
-    const [whole = '0', fraction = ''] = newAmount.split('.')
-    const amountMinor = Number(whole) * 100 + Number((fraction + '00').slice(0, 2))
+    const amountMinor = toMinor(newAmount || 0, c.total.currency)
     return { totalDeltaMinor: amountMinor - (milestone?.amount.amountMinor ?? 0), milestoneAmounts: [{ milestoneId, amountMinor }] }
   }
   const submit = async () => {
@@ -408,8 +434,8 @@ function ChangeOrdersPanel({ c, side, busy, onPropose, onApprove, onReject }: {
     if (type === 'ADD_DELIVERABLE' && (!milestoneId || !title.trim() || !criteria.trim())) return setFormError('Choose a milestone and provide a title and acceptance criteria.')
     if (type === 'MODIFY_DELIVERABLE' && (!deliverableKey || !Object.keys(value.changes as object).length)) return setFormError('Choose a deliverable and enter at least one updated field.')
     if (type === 'EXTEND_TIMELINE' && !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) return setFormError('Enter the new contract end date.')
-    if (type === 'PRICING_CHANGE' && (!milestoneId || !/^\d+(\.\d{1,2})?$/.test(newAmount) ||
-      Number(newAmount) <= 0 || value.totalDeltaMinor === 0)) return setFormError('Choose an unfunded milestone and enter a different positive amount with at most two decimals.')
+    if (type === 'PRICING_CHANGE' && (!milestoneId || !amountPattern.test(newAmount) ||
+      Number(newAmount) <= 0 || value.totalDeltaMinor === 0)) return setFormError('Choose an unfunded milestone and enter a different positive amount ' + (digits ? `with at most ${digits} decimals.` : 'without decimals.'))
     if (impact.trim().length < 5) return setFormError('Describe the expected impact (at least 5 characters).')
     setFormError(null)
     await onPropose({ type, delta: value, impact: impact.trim() })
@@ -432,7 +458,7 @@ function ChangeOrdersPanel({ c, side, busy, onPropose, onApprove, onReject }: {
       return [{ label: 'Contract end date', before: c.terms.endDate ?? 'Not set', after: endDate || 'Enter a date' }]
     }
     const milestone = c.milestones.find((m) => m.id === milestoneId)
-    const parsedAmount = /^\d+(\.\d{1,2})?$/.test(newAmount) ? Math.round(Number(newAmount) * 100) : null
+    const parsedAmount = amountPattern.test(newAmount) ? toMinor(newAmount, c.total.currency) : null
     const newTotal = parsedAmount !== null && milestone
       ? c.total.amountMinor + parsedAmount - milestone.amount.amountMinor
       : null
@@ -594,7 +620,7 @@ function TerminationBanner({ c, busy, onAnswer, onWithdraw }: {
     <div className="attention-banner neutral" role="status">
       <span className="kpi-icon amber"><Icon name="help" /></span>
       <div style={{ flex: 1 }}><strong>{t.canWithdraw ? 'You asked to end this engagement' : `${who} asked to end this engagement`}</strong>
-        <div className="small">“{t.reason}” · answer by {fmtDate(t.expiresAt)}. If agreed, accepted work is still paid and money held for other work goes back to the buyer.</div>
+        <div className="small">“{t.reason}” · answer by {formatDeadline(t.expiresAt, c.terms.timeZone)}. If agreed, accepted work is still paid and money held for other work goes back to the buyer.</div>
         {t.canAnswer && <input className="input" style={{ marginTop: 8 }} aria-label="Note for the other side (optional)" placeholder="Note for the other side (optional)"
           maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />}</div>
       {t.canAnswer && <span className="row" style={{ flexWrap: 'nowrap' }}>
@@ -636,12 +662,12 @@ function MilestoneCard({ m, c, side, busy, canFund, funding, onFund, onSent, onR
   acceptBlocked?: string; paymentStuck?: boolean
   m: ContractMilestone; c: Contract; side: Side; busy: boolean; canFund: boolean; funding: boolean; onFund: () => void
   onSent: (c: Contract) => void; onReview: (verdicts: { deliverableKey: string; verdict: Verdict; comment: string }[]) => void
-  onOfferPartial: (amountMinor: number, reason: string) => void; onAnswerPartial: (agree: boolean) => void
+  onOfferPartial: (submissionId: string, amountMinor: number, reason: string) => void; onAnswerPartial: (agree: boolean) => void
 }) {
-  const [partial, setPartial] = useState(false)
+  const [partial, setPartial] = useState<string | null>(null)  // the delivery the offer is about, fixed when the form opens
   const [partialAmount, setPartialAmount] = useState('')
   const [partialReason, setPartialReason] = useState('')
-  const partialMinor = Math.round(Number(partialAmount || 0) * 100)
+  const partialMinor = toMinor(partialAmount || 0, m.amount.currency)
   const st = MILESTONE_STATUS[m.status]
   const [latest, ...earlier] = m.submissions
   const delivers = m.deliverableKeys.map((k) => c.terms.deliverables.find((d) => d.key === k)?.title ?? k)
@@ -655,7 +681,7 @@ function MilestoneCard({ m, c, side, busy, canFund, funding, onFund, onSent, onR
         <span><strong>{formatMoney(m.amount)}</strong> <span className={`badge ${st.tone}`}>{st.label}</span></span>
       </div>
       <p className="muted small" style={{ margin: 0 }}>Delivers: {delivers.join(', ') || '—'} · Due {fmtDate(m.dueDate)}
-        {m.acceptanceDueAt && m.status === 'SUBMITTED' && ` · Review by ${fmtDate(m.acceptanceDueAt)}`}</p>
+        {m.acceptanceDueAt && m.status === 'SUBMITTED' && ` · Review by ${formatDeadline(m.acceptanceDueAt, c.terms.timeZone)}`}</p>
       {m.reviewOverdue && <div className="alert alert-warn" style={{ marginTop: 10 }}>{side === 'buyer'
         ? 'The review window has passed. Please accept the work or request a revision. The payment stays in escrow until you decide.'
         : 'The buyer has not reviewed this yet and the review window has passed. They have been reminded; your payment stays protected in escrow.'}</div>}
@@ -674,8 +700,8 @@ function MilestoneCard({ m, c, side, busy, canFund, funding, onFund, onSent, onR
       {canDeliver && <DeliveryForm m={m} onSent={onSent} />}
 
       {m.status === 'ACCEPTED' && !paymentStuck && (() => { const end = releaseAfterWindow(c, m.id); return end && <div className="tip" style={{ marginTop: 10 }}>
-        <Icon name="lock" /><span><strong>Payment is released on {end.toLocaleDateString()}.</strong>{' '}{side === 'buyer'
-          ? 'Until then you can still raise a problem with this work; after that date it is paid out.'
+        <Icon name="lock" /><span><strong>Payment is released after {formatDeadline(end.toISOString(), c.terms.timeZone)}.</strong>{' '}{side === 'buyer'
+          ? 'Until then you can still raise a problem with this work; after that it is paid out.'
           : 'The agreement gives the buyer this period to raise a problem after accepting; the money is held in escrow until then.'}</span></div> })()}
       {paymentStuck && <div className="tip" style={{ marginTop: 10 }}><Icon name="wallet" /><span><strong>Payment waiting for the buyer's approval.</strong>{' '}
         {side === 'buyer' ? 'Your organisation has not approved releasing this payment yet. Ask your approver again, or raise a payment-release dispute so a mediator decides.'
@@ -691,17 +717,17 @@ function MilestoneCard({ m, c, side, busy, canFund, funding, onFund, onSent, onR
       {canReview && partial && <div className="revise-box">
         <div className="row">
           <label className="filter-box"><span>Release ({m.amount.currency})</span>
-            <input inputMode="decimal" value={partialAmount} onChange={(e) => setPartialAmount(e.target.value.replace(/[^0-9.]/g, ''))} placeholder={`less than ${m.amount.amountMinor / 100}`} /></label>
+            <input inputMode="decimal" value={partialAmount} onChange={(e) => setPartialAmount(e.target.value.replace(/[^0-9.]/g, ''))} placeholder={`less than ${fromMinor(m.amount.amountMinor, m.amount.currency)}`} /></label>
           <label className="filter-box grow"><span>Why, against the acceptance criteria?</span>
             <input value={partialReason} maxLength={1000} onChange={(e) => setPartialReason(e.target.value)} /></label>
         </div>
         <p className="muted small">The professional must agree. If they do, {formatMoney({ amountMinor: Math.min(partialMinor, m.amount.amountMinor), currency: m.amount.currency })} is released
           and {formatMoney({ amountMinor: Math.max(m.amount.amountMinor - partialMinor, 0), currency: m.amount.currency })} is refunded to you.</p>
         <div className="row"><button className="btn btn-primary btn-sm" disabled={busy || partialMinor <= 0 || partialMinor >= m.amount.amountMinor || partialReason.trim().length < 10}
-          onClick={() => { onOfferPartial(partialMinor, partialReason.trim()); setPartial(false) }}>Send offer</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => setPartial(false)}>Cancel</button></div>
+          onClick={() => { onOfferPartial(partial, partialMinor, partialReason.trim()); setPartial(null) }}>Send offer</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => setPartial(null)}>Cancel</button></div>
       </div>}
-      {canReview && !partial && <ReviewPanel key={latest?.id} m={m} c={c} busy={busy} onDecide={onReview} onPartial={() => setPartial(true)} acceptBlocked={acceptBlocked} />}
+      {canReview && !partial && <ReviewPanel key={latest?.id} m={m} c={c} busy={busy} onDecide={onReview} onPartial={() => setPartial(latest?.id ?? null)} acceptBlocked={acceptBlocked} />}
     </section>
   )
 }

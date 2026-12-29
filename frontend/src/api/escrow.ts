@@ -35,9 +35,10 @@ export interface Escrow {
   refunded: Money
   unfunded: Money
   feeBps: number
-  allocations: { milestoneId: string; sequence: number; title: string; amount: Money; state: AllocationState; released: Money; fee: Money; fundedAt: string | null; releasedAt: string | null; releaseReference?: string | null
+  feePayer: 'BUYER' | 'PROFESSIONAL'  // the buyer pays when funding, or it is taken from each release
+  allocations: { milestoneId: string; sequence: number; title: string; amount: Money; state: AllocationState; released: Money; fee: Money; buyerFee: Money; fundedAt: string | null; releasedAt: string | null; releaseReference?: string | null
     releaseId?: string | null; releaseApprovalDueAt?: string | null }[]
-  fundings: { id: string; amount: Money; milestoneIds: string[]; status: 'REQUESTED' | 'CAPTURED' | 'FAILED'; failureMessage: string | null; createdAt: string; capturedAt: string | null }[]
+  fundings: { id: string; amount: Money; fee: Money; milestoneIds: string[]; status: 'REQUESTED' | 'CAPTURED' | 'FAILED'; failureMessage: string | null; createdAt: string; capturedAt: string | null }[]
   viewerRole: 'BUYER' | 'PROFESSIONAL' | 'OPERATOR'
   canFund: boolean
 }
@@ -55,7 +56,8 @@ export interface PayoutStatement {
   id: string; reference: string; status: Payout['status']; statusLabel: 'Processing' | 'In transit' | 'Paid' | 'Failed'
   createdAt: string; initiatedAt: string | null; expectedAt: string | null; settledAt: string | null
   failureMessage: string | null; delayReason: string | null; transferReference: string | null
-  gross: Money; fee: Money; feeBps: number; net: Money
+  gross: Money; fee: Money; feeBps: number; feePayer: 'BUYER' | 'PROFESSIONAL'; net: Money
+  feeReference: string | null  // the proposal's fee quote; null for work agreed without one
   engagement: {
     contractId: string; reference: string; title: string; milestoneId: string | null; milestoneTitle: string | null
     milestoneSequence: number | null; specialization: string | null; engagementType: string; pricingModel: string | null
@@ -75,9 +77,9 @@ export interface Earnings {
   totalsByCurrency: Record<string, { settled: Money; pending: Money; failed: Money; fees: Money }>
   monthlySettledByCurrency: Money[]
 }
-export interface Invoice { id: string; number: string; contractId: string; milestoneId: string | null; lines: { description: string; amountMinor: number }[]; tax: Money; total: Money; issuedAt: string }
+export interface Invoice { id: string; number: string; contractId: string; milestoneId: string | null; lines: { description: string; amountMinor: number }[]; tax: Money; total: Money; issuedAt: string; feeReference?: string | null }
 export interface Charge { id: string; contractId: string; amount: Money; status: 'CREATED' | 'CAPTURED' | 'FAILED' | 'CHARGED_BACK'; methodLabel: string; failureMessage: string | null; createdAt: string
-  capturedAt: string | null; chargedBackAt: string | null }
+  capturedAt: string | null; chargedBackAt: string | null; feeReference?: string | null }
 export interface Refund { id: string; contractId: string; milestoneId: string | null; disputeId: string | null; amount: Money
   status: 'INITIATED' | 'SETTLED' | 'FAILED'; failureMessage: string | null; createdAt: string; settledAt: string | null }
 export interface OpsItem { kind: 'PAYOUT' | 'REFUND' | 'CHARGEBACK_LOSS'; id: string; amount: Money; engagement: string; contractId: string

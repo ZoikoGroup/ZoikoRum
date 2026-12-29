@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -17,6 +17,22 @@ from sqlalchemy.orm import Mapped, mapped_column
 from zoikorum.shared.db import Base, CreatedAt, Timestamps, UUIDPk, Versioned
 
 SCHEMA = "escrow"
+
+
+class FeeSchedule(Base, UUIDPk, CreatedAt):
+    """A published platform fee (escrow/fees.py). Append-only (database trigger): a newer version replaces it from its start."""
+
+    __tablename__ = "fee_schedules"
+    __table_args__ = (CheckConstraint("payer IN ('BUYER', 'PROFESSIONAL')", name="payer"),
+                      CheckConstraint("rate_bps BETWEEN 0 AND 3000", name="rate"), {"schema": SCHEMA})
+
+    version: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    payer: Mapped[str] = mapped_column(String(20), nullable=False)
+    rate_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    authority: Mapped[str] = mapped_column(String(500), nullable=False)  # the signed fee decision
+    requested_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    approved_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
 
 
 class EscrowAccount(Base, UUIDPk, Timestamps, Versioned):
@@ -44,6 +60,12 @@ class EscrowAccount(Base, UUIDPk, Timestamps, Versioned):
     auto_fund_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Platform fee fixed when the contract activates, so a later fee change never alters a signed engagement.
     fee_bps: Mapped[int | None] = mapped_column(Integer)
+    # PROFESSIONAL: taken from each release. BUYER: added when a milestone is funded and kept apart (fee_held_minor) until the
+    # work is released or refunded. Every other amount on the account is the price of the work, without a buyer-paid fee.
+    fee_payer: Mapped[str] = mapped_column(String(20), nullable=False, default="PROFESSIONAL", server_default="PROFESSIONAL")
+    fee_schedule_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    fee_quote_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))  # the proposal's fee quote (escrow/fees.py)
+    fee_held_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     # Payment protection setup (after both signatures, before the first funding): how money is released (MILESTONE: each
     # milestone funded and released on its acceptance; RETAINER: each cycle the same way; FIXED: the whole fee funded at
     # once, released milestone by milestone on acceptance), who approves releases, and the buyer's confirmation that
@@ -69,7 +91,8 @@ class Allocation(Base, UUIDPk, Timestamps, Versioned):
     state: Mapped[str] = mapped_column(String(30), nullable=False, default="UNFUNDED")
     funding_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     released_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)  # the platform's fee on the released part
+    buyer_fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")  # paid on top by the buyer
     refunded_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     funded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -88,6 +111,7 @@ class Funding(Base, UUIDPk, Timestamps):
     requested_by: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     milestone_ids: Mapped[list] = mapped_column(JSONB, nullable=False)
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")  # buyer-paid fee, charged on top
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="REQUESTED")
     failure_message: Mapped[str | None] = mapped_column(String(300))
@@ -98,12 +122,20 @@ class Release(Base, UUIDPk, CreatedAt):
     """Money released for an accepted milestone. Unique per milestone, so a release can never run twice."""
 
     __tablename__ = "releases"
-    __table_args__ = {"schema": SCHEMA}
+    __table_args__ = (
+        # The fee is charged once: when the buyer paid it, nothing may be taken from the professional, and the reverse.
+        CheckConstraint("(fee_payer = 'PROFESSIONAL' AND buyer_fee_minor = 0) OR (fee_payer = 'BUYER' AND fee_minor = 0)",
+                        name="fee_charged_once"),
+        CheckConstraint("net_minor = gross_minor - fee_minor", name="net"),
+        {"schema": SCHEMA},
+    )
 
     account_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA}.accounts.id"), nullable=False, index=True)
     milestone_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, unique=True)
     gross_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)  # taken from the professional
+    fee_payer: Mapped[str] = mapped_column(String(20), nullable=False, default="PROFESSIONAL", server_default="PROFESSIONAL")
+    buyer_fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")  # paid by the buyer on top
     net_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     fee_bps: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -118,7 +150,7 @@ class LedgerEntry(Base, UUIDPk, CreatedAt):
     entry_group_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     account_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), ForeignKey(f"{SCHEMA}.accounts.id"), nullable=False)
     entry_type: Mapped[str] = mapped_column(String(30), nullable=False)  # BUYER_FUNDING|ESCROW_HOLD|ESCROW_RELEASE|PLATFORM_FEE|REFUND|PAYOUT|CHARGEBACK
-    ledger_account: Mapped[str] = mapped_column(String(30), nullable=False)  # BUYER_CLEARING|ESCROW_HELD|PRO_PAYABLE|PLATFORM_REVENUE|BUYER_REFUND_PAYABLE
+    ledger_account: Mapped[str] = mapped_column(String(30), nullable=False)  # BUYER_CLEARING|ESCROW_HELD|PRO_PAYABLE|PLATFORM_REVENUE|BUYER_REFUND_PAYABLE|BUYER_FEE_HELD
     debit_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     credit_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)

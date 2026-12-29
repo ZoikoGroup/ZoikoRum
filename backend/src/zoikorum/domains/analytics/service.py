@@ -92,7 +92,7 @@ def summarize(rows, role="buyer"):
                 protection[currency] -= p.get("grossMinor", 0)
                 earnings[currency] += p.get("netMinor", 0)
                 if row.occurred_at.year == now.year and row.occurred_at.month == now.month: monthly[currency] += p.get("netMinor", 0)
-            if kind in (E.ESCROW_REFUNDED, E.ESCROW_FUNDING_REVERSED): protection[currency] -= p.get("amountMinor", 0)
+            if kind in (E.ESCROW_REFUNDED, E.ESCROW_FUNDING_REVERSED): protection[currency] -= p.get("principalMinor", p.get("amountMinor", 0))
     return {"activeEngagements": sum(v == "ACTIVE" for v in contracts.values()), "openProposals": sum(v == "OPEN" for v in proposals.values()),
             "newRequests": sum(v == "NEW" for v in requests.values()),
             "pendingActions": (sum(v == "SIGNING" and "BUYER" not in signatures[cid] for cid, v in contracts.items()) + sum(v == "OPEN" for v in proposals.values()) + sum(v == "REVIEW" for v in milestones.values()) + sum(v == "PENDING" for v in approvals.values())) if role == "buyer" else
@@ -166,7 +166,7 @@ def report(rows):
     kinds = {E.ESCROW_FUNDED, E.ESCROW_RELEASED, E.ESCROW_REFUNDED, E.ESCROW_FUNDING_REVERSED}
     return [{"eventId": str(r.source_event_id), "date": r.occurred_at.isoformat(), "eventType": r.event_type,
              "contractId": r.payload.get("contractId"), "currency": r.payload.get("currency"),
-             "grossMinor": r.payload.get("grossMinor", r.payload.get("amountMinor", 0)), "feeMinor": r.payload.get("feeMinor", 0),
+             "grossMinor": r.payload.get("grossMinor", r.payload.get("amountMinor", 0)), "feeMinor": r.payload.get("feeMinor", 0) + r.payload.get("buyerFeeMinor", 0),
              "netMinor": r.payload.get("netMinor", 0)} for r in rows if r.event_type in kinds]
 
 

@@ -102,3 +102,37 @@ async def test_overview_counts_contracts_and_money_per_currency(client, make_use
     assert row["activeContracts"] == work["activeContracts"] == 1
     held = {m["currency"]: m["heldMinor"] for m in work["money"]}
     assert held[c["milestones"][0]["amount"]["currency"]] > 0
+
+
+async def test_buyers_hear_when_their_professional_leaves_the_firm_named_in_the_agreement(client, make_user, drain, sf):
+    """Closure addendum R1: the engagement stays with the professional, but the buyer chose them as part of that firm."""
+    from sqlalchemy import text
+
+    from test_dispute import funded_contract
+
+    async def notices(user) -> list[str]:
+        items = (await client.get("/v1/notifications", headers=user.h)).json()["items"]
+        return [n["body"] for n in items if n["title"] == "Change affecting your engagement"]
+
+    pro_user, pro, buyer, c = await funded_contract(client, make_user, drain)
+    admin, firm = await firm_admin(make_user, drain, client)
+    await join(client, drain, admin, firm, pro_user)
+    link = "/v1/professionals/me/firm"
+    await client.put(link, headers=pro_user.h, json={"firmId": None})
+    await drain()
+    assert await notices(buyer) == []  # the agreement was made with an independent professional: the firm is not part of it
+
+    await client.put(link, headers=pro_user.h, json={"firmId": firm["id"]})
+    async with sf() as s, s.begin():  # as if the agreement had been made while they practised with the firm
+        await s.execute(text("UPDATE contract.contracts SET firm_id = :f WHERE id = :c"), {"f": firm["id"], "c": c["id"]})
+    await drain()
+    assert await notices(buyer) == []  # practising with the firm in the agreement: nothing to say
+
+    await admin.step_up()
+    assert (await client.delete(f"/v1/firms/{firm['id']}/members/{pro_user.id}", headers=admin.h)).status_code == 204
+    await drain()
+    (told,) = await notices(buyer)
+    assert "no longer practises with Smith & Co Advisory LLP" in told
+    assert await notices(pro_user) == []  # for the buyer only
+    k = (await client.get(f"/v1/contracts/{c['id']}", headers=pro_user.h)).json()
+    assert k["status"] == "ACTIVE"  # the engagement itself does not change

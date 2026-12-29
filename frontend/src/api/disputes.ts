@@ -40,6 +40,7 @@ export interface Dispute {
   evidenceDeadline: string
   evidenceComplete: string[]
   directDeadline: string | null
+  timeZone: string | null  // the agreement's; deadlines are shown in it
   mediatorAssigned: boolean
   recommendation: Resolution | null
   pendingDecision: (Resolution & { proposedBy: string }) | null
@@ -167,11 +168,8 @@ export function paymentStuck(c: Contract, escrow: Escrow | null | undefined): Se
 
 /** When an accepted milestone's challenge window ends (its payment is released then), or null without a window. */
 export function releaseAfterWindow(c: Contract, milestoneId: string, now = Date.now()): Date | null {
-  const days = c.terms.policySettings?.challengeWindowDays ?? 0
-  const m = c.milestones.find((x) => x.id === milestoneId)
-  if (!days || !m?.acceptedAt) return null
-  const end = new Date(new Date(m.acceptedAt).getTime() + days * 86_400_000)
-  return end.getTime() > now ? end : null
+  const end = c.milestones.find((x) => x.id === milestoneId)?.challengeEndsAt
+  return end && Date.parse(end) > now ? new Date(end) : null
 }
 
 export function disputableMilestones(c: Contract, escrow?: Escrow | null) {

@@ -48,6 +48,8 @@ class Cap:
     INCIDENTS_READ = "incidents.read"
     HEALTH_READ = "health.read"
     SWITCHES_READ = "switches.read"
+    MARKETS_READ = "markets.read"
+    FEES_READ = "fees.read"
     DLQ_READ = "dlq.read"
     IAM_READ = "iam.read"
     SUPPORT_READ = "support.read"
@@ -94,6 +96,8 @@ class Cap:
     INCIDENTS_LEAD = "incidents.lead"
     SWITCHES_REQUEST = "switches.request"
     SWITCHES_REQUEST_MONEY = "switches.request_money"
+    MARKETS_REQUEST = "markets.request"
+    FEES_REQUEST = "fees.request"
     DLQ_REPLAY = "dlq.replay"
     DLQ_REPLAY_FINANCIAL = "dlq.replay_financial"
     IAM_REQUEST = "iam.request"
@@ -135,6 +139,8 @@ CAPABILITY_ROLES: dict[str, frozenset[str]] = {
     Cap.INCIDENTS_READ: R.ALL,
     Cap.HEALTH_READ: FIN,
     Cap.SWITCHES_READ: FIN,
+    Cap.MARKETS_READ: frozenset({LEGAL, CO, PA, FO}),
+    Cap.FEES_READ: frozenset({FO, PA, LEGAL}),
     Cap.DLQ_READ: FIN,
     Cap.IAM_READ: frozenset({PA}),
     Cap.SUPPORT_READ: frozenset({SUP, PA}),
@@ -179,6 +185,8 @@ CAPABILITY_ROLES: dict[str, frozenset[str]] = {
     Cap.INCIDENTS_LEAD: frozenset({PA, RISK, LEGAL, EXEC}),
     Cap.SWITCHES_REQUEST: frozenset({PA}),
     Cap.SWITCHES_REQUEST_MONEY: FIN,
+    Cap.FEES_REQUEST: frozenset({FO}),  # approved by a second person in Financial Operations or a Platform Admin
+    Cap.MARKETS_REQUEST: frozenset({LEGAL, PA}),  # approved by a second person in Legal or Compliance
     Cap.DLQ_REPLAY: FIN,
     Cap.DLQ_REPLAY_FINANCIAL: frozenset({FO}),  # only Financial Operations may replay a money event
     Cap.IAM_REQUEST: frozenset({PA}),
@@ -233,12 +241,14 @@ DESTINATIONS: tuple[Destination, ...] = (
     Destination("D09", "trust-safety", "Trust & Safety", "Trust, Risk & Compliance", Cap.SAFETY_READ),
     Destination("D10", "dispute-resolution", "Dispute Resolution", "Trust, Risk & Compliance", Cap.DISPUTES_READ),
     Destination("D11", "audit-evidence", "Audit & Evidence", "Trust, Risk & Compliance", Cap.AUDIT_READ),
+    Destination("MARKETS", "markets", "Market Permissions", "Trust, Risk & Compliance", Cap.MARKETS_READ),
     Destination("D12", "engagement-oversight", "Engagement Oversight", "Engagement Operations", Cap.ENGAGEMENTS_READ),
     Destination("D13", "contracts-milestones", "Contracts & Milestones", "Engagement Operations", Cap.CONTRACTS_READ),
     Destination("D14", "taxonomy-standards", "Taxonomy & Standards", "Engagement Operations", Cap.TAXONOMY_READ),
     Destination("D15", "protected-payments", "Protected Payments", "Financial Operations", Cap.PAYMENTS_READ),
     Destination("D16", "reconciliation", "Reconciliation", "Financial Operations", Cap.RECON_READ),
     Destination("D17", "financial-exceptions", "Financial Exceptions", "Financial Operations", Cap.FINEXCEPTIONS_READ),
+    Destination("FEES", "platform-fees", "Platform Fees", "Financial Operations", Cap.FEES_READ),
     Destination("D18", "incident-command", "Incident Command", "Platform Reliability", Cap.INCIDENTS_READ),
     Destination("D19", "service-health-workers", "Service Health & Workers", "Platform Reliability", Cap.HEALTH_READ),
     Destination("D20", "feature-controls", "Feature Controls", "Platform Reliability", Cap.SWITCHES_READ),

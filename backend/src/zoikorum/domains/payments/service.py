@@ -49,6 +49,10 @@ def _m(minor: int, ccy: str) -> MoneyDTO:
 
 # ---- Charges (escrow funding) ------------------------------------------------------------------
 
+def _quote_id(payload: dict) -> uuid.UUID | None:
+    return uuid.UUID(str(payload["feeQuoteId"])) if payload.get("feeQuoteId") else None
+
+
 async def charge_for_funding(session: AsyncSession, payload: dict) -> None:
     """Consumer of ESCROW_FUNDING_REQUESTED. Idempotent per funding."""
     funding_id = uuid.UUID(str(payload["fundingId"]))
@@ -59,7 +63,8 @@ async def charge_for_funding(session: AsyncSession, payload: dict) -> None:
     provider = get_provider()
     pi = PaymentIntent(funding_id=funding_id, escrow_account_id=uuid.UUID(str(payload["escrowAccountId"])),
                        contract_id=uuid.UUID(str(payload["contractId"])), organization_id=uuid.UUID(str(payload["organizationId"])),
-                       amount_minor=int(payload["amountMinor"]), currency=payload["currency"], provider=provider.name)
+                       amount_minor=int(payload["amountMinor"]), currency=payload["currency"], provider=provider.name,
+                       fee_quote_id=_quote_id(payload))
     session.add(pi)
     await session.flush()
     base = {"paymentIntentId": pi.id, "escrowAccountId": pi.escrow_account_id, "fundingId": funding_id,
@@ -139,6 +144,8 @@ async def on_released(session: AsyncSession, payload: dict) -> None:
     if await session.scalar(select(Payout.id).where(Payout.release_id == release_id)):
         return
     ccy, gross, fee, net = payload["currency"], int(payload["grossMinor"]), int(payload["feeMinor"]), int(payload["netMinor"])
+    on_top = int(payload.get("buyerFeeMinor") or 0)  # platform fee the buyer paid on top of the work
+    paid = gross + on_top
     contract_id = uuid.UUID(str(payload["contractId"]))
     milestone_id = uuid.UUID(str(payload["milestoneId"])) if payload.get("milestoneId") else None
     m = await contract_facade.get_milestone(session, milestone_id) if milestone_id else None
@@ -148,23 +155,26 @@ async def on_released(session: AsyncSession, payload: dict) -> None:
     org_id = uuid.UUID(str(payload["organizationId"]))
     entity = contract.buyer_legal_entity if contract else None
     org = await buyer_facade.get_organization(session, org_id)
-    tax = included_tax((entity or {}).get("country") or (org.country if org else None), gross, fee)
+    tax = included_tax((entity or {}).get("country") or (org.country if org else None), paid, fee + on_top)
     lines = [{"description": f"M{m.sequence} {m.title}" if m else "Accepted work", "amountMinor": gross}]
+    if on_top:
+        lines.append({"description": "Zoikorum platform fee", "amountMinor": on_top, "chargeCode": "PLATFORM_FEE"})
     if tax:  # tax-inclusive: shown, never added (the total is what was paid)
         lines.append({"description": tax.description, "amountMinor": 0, "taxMinor": tax.amount_minor, "included": True,
                       "taxLabel": tax.label, "rateBps": tax.rate_bps, "basis": tax.basis})
     inv = Invoice(number=number, release_id=release_id, organization_id=org_id, contract_id=contract_id,
-                  milestone_id=milestone_id, lines=lines, tax_minor=tax.amount_minor if tax else 0, total_minor=gross,
-                  currency=ccy, issued_at=clock.now())
+                  milestone_id=milestone_id, lines=lines, tax_minor=tax.amount_minor if tax else 0, total_minor=paid,
+                  currency=ccy, issued_at=clock.now(), fee_quote_id=_quote_id(payload))
     session.add(inv)
     await session.flush()
     record_event(session, E.INVOICE_ISSUED, aggregate_type="Invoice", aggregate_id=inv.id, tenant_id=inv.organization_id,
                  payload={"invoiceId": inv.id, "invoiceNumber": number, "organizationId": inv.organization_id, "contractId": contract_id,
-                          "milestoneId": milestone_id, "totalMinor": gross, "currency": ccy})
+                          "milestoneId": milestone_id, "totalMinor": paid, "currency": ccy})
 
     professional_id = uuid.UUID(str(payload["professionalId"]))
     p = Payout(release_id=release_id, professional_id=professional_id, contract_id=contract.id if contract else contract_id,
-               milestone_id=milestone_id, gross_minor=gross, fee_minor=fee, amount_minor=net, currency=ccy, status="QUEUED")
+               milestone_id=milestone_id, gross_minor=gross, fee_minor=fee, amount_minor=net, currency=ccy, status="QUEUED",
+               fee_quote_id=_quote_id(payload))
     session.add(p)
     await session.flush()
     account = await session.scalar(select(PayoutAccount).where(PayoutAccount.professional_id == professional_id, PayoutAccount.status == "ACTIVE"))
@@ -266,6 +276,7 @@ async def invoices(session: AsyncSession, actor: Actor, organization_id: uuid.UU
     stmt, lim = paginate(select(Invoice).where(Invoice.organization_id == organization_id), Invoice, cursor, limit)
     return page_of((await session.scalars(stmt)).all(), lim, lambda i: InvoiceOut(
         id=i.id, number=i.number, contractId=i.contract_id, milestoneId=i.milestone_id, lines=i.lines,
+        feeReference=escrow_facade.fee_reference(i.fee_quote_id),
         tax=_m(i.tax_minor, i.currency), total=_m(i.total_minor, i.currency), issuedAt=i.issued_at))
 
 
@@ -279,7 +290,7 @@ async def invoice_pdf(session: AsyncSession, actor: Actor, invoice_id: uuid.UUID
     org = await buyer_facade.get_organization(session, inv.organization_id)
     engagement = await contract_facade.get_contract(session, inv.contract_id)
     pro = await professional_facade.get_professional(session, engagement.professional_id) if engagement else None
-    content = json.dumps({"number": inv.number, "lines": inv.lines, "taxMinor": inv.tax_minor, "totalMinor": inv.total_minor,
+    content = json.dumps({**({"feeQuoteId": str(inv.fee_quote_id)} if inv.fee_quote_id else {}), "number": inv.number, "lines": inv.lines, "taxMinor": inv.tax_minor, "totalMinor": inv.total_minor,
                           "currency": inv.currency, "issuedAt": inv.issued_at.isoformat()}, sort_keys=True, separators=(",", ":"))
     fingerprint = hashlib.sha256(content.encode()).hexdigest()
     items = [(str(line.get("description", "")),
@@ -291,7 +302,8 @@ async def invoice_pdf(session: AsyncSession, actor: Actor, invoice_id: uuid.UUID
         title="Invoice", reference=inv.number, issued=inv.issued_at, fingerprint=fingerprint,
         subtitle=f"For engagement {engagement.reference}" if engagement else None,
         sections=[pdf.Section("Billed to", rows=_billed_to(org, engagement.buyer_legal_entity if engagement else None)
-                              + [("Professional", pro.display_name if pro else "—")]),
+                              + [("Professional", pro.display_name if pro else "—")]
+                              + ([("Fee reference", escrow_facade.fee_reference(inv.fee_quote_id))] if inv.fee_quote_id else [])),
                   pdf.Section("Items", table=items, total=("Total paid", pdf.money(inv.total_minor, inv.currency))),
                   pdf.Section(text="Funds were held in escrow and released for accepted work. Zoikorum provides the marketplace "
                                    "and payment protection; the services were provided by the professional named above.")])
@@ -318,12 +330,14 @@ async def payout_statement_pdf(session: AsyncSession, actor: Actor, payout_id: u
     invoice = await session.scalar(select(Invoice).where(Invoice.release_id == p.release_id))
     account = await session.scalar(select(PayoutAccount).where(PayoutAccount.professional_id == pro.id))
     reference = f"ZK-PAY-{str(p.id)[:8].upper()}"
-    content = json.dumps({"payoutId": str(p.id), "releaseId": str(p.release_id), "grossMinor": p.gross_minor,
+    content = json.dumps({**({"feeQuoteId": str(p.fee_quote_id)} if p.fee_quote_id else {}), "payoutId": str(p.id), "releaseId": str(p.release_id), "grossMinor": p.gross_minor,
                           "feeMinor": p.fee_minor, "netMinor": p.amount_minor, "currency": p.currency, "status": p.status,
                           "transferRef": p.transfer_ref or p.provider_ref,
                           "settledAt": p.settled_at.isoformat() if p.settled_at else None},
                          sort_keys=True, separators=(",", ":"))
     fingerprint = hashlib.sha256(content.encode()).hexdigest()
+    trail = await escrow_facade.release_trail(session, p.release_id)
+    by_client = trail is not None and trail.fee_payer == "BUYER"
     fee_pct = f"{p.fee_minor * 100 / p.gross_minor:g}%" if p.gross_minor else ""
     when = lambda d: d.strftime("%d %b %Y") if d else "—"  # noqa: E731
     paid_to = [("Professional", (await professional_facade.legal_name(session, pro.id)) or pro.display_name)]
@@ -335,6 +349,8 @@ async def payout_statement_pdf(session: AsyncSession, actor: Actor, payout_id: u
              else (org.name if org else "—"))]
     if invoice:
         work.append(("Client invoice", invoice.number))
+    if p.fee_quote_id:
+        work.append(("Fee reference", escrow_facade.fee_reference(p.fee_quote_id)))
     payment = [("Status", _PAYOUT_STATUS.get(p.status, p.status)), ("Started", when(p.created_at)),
                ("Paid", when(p.settled_at)) if p.settled_at else ("Expected in your bank", when(p.expected_at)),
                ("Transfer reference", p.transfer_ref or p.provider_ref or "—")]
@@ -346,6 +362,7 @@ async def payout_statement_pdf(session: AsyncSession, actor: Actor, payout_id: u
         sections=[pdf.Section("Paid to", rows=paid_to),
                   pdf.Section("Work", rows=work),
                   pdf.Section("Amounts", table=[("Released from escrow for accepted work", pdf.money(p.gross_minor, p.currency)),
+                                                ("Zoikorum platform fee (paid by the client)", pdf.money(0, p.currency)) if by_client else
                                                 (f"Zoikorum platform fee {fee_pct}".strip(), "- " + pdf.money(p.fee_minor, p.currency))],
                               total=("Paid to you", pdf.money(p.amount_minor, p.currency))),
                   pdf.Section("Payment", rows=payment),
@@ -433,7 +450,7 @@ async def payout_statement(session: AsyncSession, actor: Actor, payout_id: uuid.
             description=f"Client funded escrow for M{milestone.sequence} {milestone.title}" if milestone else "Client funded escrow"))
     if invoice:
         transactions.append(PayoutTransactionOut(
-            kind="MILESTONE_INVOICE", at=invoice.issued_at, reference=invoice.number, amount=_m(invoice.total_minor, invoice.currency),
+            kind="MILESTONE_INVOICE", at=invoice.issued_at, reference=invoice.number, amount=_m(p.gross_minor, ccy),  # the work; a fee the client paid on top is not the professional's
             status="Issued", description="Invoice issued to the client for the accepted work"))
     if trail:
         transactions.append(PayoutTransactionOut(
@@ -449,7 +466,8 @@ async def payout_statement(session: AsyncSession, actor: Actor, payout_id: uuid.
         initiatedAt=initiated_at, expectedAt=p.expected_at, settledAt=p.settled_at, failureMessage=p.failure_message,
         delayReason=delay_reason(p),
         transferReference=(p.transfer_ref or p.provider_ref) if p.status in ("INITIATED", "SETTLED") else None,
-        gross=_m(p.gross_minor, ccy), fee=_m(p.fee_minor, ccy), feeBps=fee_bps, net=_m(p.amount_minor, ccy),
+        gross=_m(p.gross_minor, ccy), fee=_m(p.fee_minor, ccy), feeBps=fee_bps,
+        feePayer=trail.fee_payer if trail else "PROFESSIONAL", feeReference=escrow_facade.fee_reference(p.fee_quote_id), net=_m(p.amount_minor, ccy),
         engagement=PayoutEngagementOut(
             contractId=p.contract_id, reference=project or "", title=facts.get("title") or "Engagement",
             milestoneId=p.milestone_id, milestoneTitle=milestone.title if milestone else None,
@@ -474,6 +492,7 @@ async def charges(session: AsyncSession, actor: Actor, organization_id: uuid.UUI
                          cursor, limit)
     return page_of((await session.scalars(stmt)).all(), lim, lambda p: ChargeOut(
         id=p.id, contractId=p.contract_id, amount=_m(p.amount_minor, p.currency), status=p.status, methodLabel=p.method_label,
+        feeReference=escrow_facade.fee_reference(p.fee_quote_id),
         failureMessage=p.failure_message, createdAt=p.created_at, capturedAt=p.captured_at, chargedBackAt=p.charged_back_at))
 
 
@@ -484,6 +503,20 @@ async def has_valid_payout_account(session: AsyncSession, professional_id: uuid.
 
 # ---- Refunds ----------------------------------------------------------------------------------------------
 
+async def refund_block(session: AsyncSession, intent: PaymentIntent | None, r: Refund) -> str | None:
+    """Why this refund must not be sent: with the chargeback and the other refunds of the same payment it would return more
+    than was paid. (A chargeback is taken by the card issuer and cannot be refused, so the refund is what stops.)
+    Call it with the payment locked."""
+    if intent is None:
+        return None
+    others = await session.scalar(select(func.coalesce(func.sum(Refund.amount_minor), 0)).where(
+        Refund.payment_intent_id == intent.id, Refund.id != r.id, Refund.status != "FAILED"))
+    if r.amount_minor <= intent.amount_minor - (intent.chargeback_minor or 0) - int(others):
+        return None
+    return ("Not sent: all or part of this money was already returned by the card issuer or an earlier refund. "
+            "Financial Operations will review it.")
+
+
 async def on_refunded(session: AsyncSession, payload: dict) -> None:
     """Consumer of ESCROW_REFUNDED: return the money to the original payment method. Idempotent per escrow refund."""
     escrow_refund_id = uuid.UUID(str(payload["refundId"]))
@@ -492,7 +525,7 @@ async def on_refunded(session: AsyncSession, payload: dict) -> None:
     funding_ids = [uuid.UUID(str(f)) for f in payload.get("fundingIds") or []]
     # The original charge, whatever happened since (a partial chargeback leaves part of it refundable).
     intent = await session.scalar(select(PaymentIntent).where(PaymentIntent.funding_id.in_(funding_ids),
-                                                              PaymentIntent.status.in_(("CAPTURED", "CHARGED_BACK")))) \
+                                                              PaymentIntent.status.in_(("CAPTURED", "CHARGED_BACK"))).with_for_update()) \
         if funding_ids else None
     r = Refund(escrow_refund_id=escrow_refund_id, payment_intent_id=intent.id if intent else None,
                organization_id=uuid.UUID(str(payload["organizationId"])), contract_id=uuid.UUID(str(payload["contractId"])),
@@ -503,6 +536,9 @@ async def on_refunded(session: AsyncSession, payload: dict) -> None:
     await session.flush()
     base = {"refundId": r.id, "escrowRefundId": escrow_refund_id, "organizationId": r.organization_id, "amountMinor": r.amount_minor,
             "currency": r.currency}
+    if blocked := await refund_block(session, intent, r):
+        refund_failed(session, r, blocked)
+        return
     record_event(session, E.REFUND_INITIATED, aggregate_type="Refund", aggregate_id=r.id, tenant_id=r.organization_id, payload=base)
     try:
         result = await asyncio.to_thread(get_provider().refund, intent.provider_ref if intent else None, r.amount_minor, r.currency,
@@ -537,7 +573,9 @@ async def retry_failed_refunds(session: AsyncSession) -> int:
     while two tries on the same day can never refund twice."""
     retried = 0
     for r in (await session.scalars(select(Refund).where(Refund.status == "FAILED").with_for_update(skip_locked=True))).all():
-        intent = await session.get(PaymentIntent, r.payment_intent_id) if r.payment_intent_id else None
+        intent = await session.get(PaymentIntent, r.payment_intent_id, with_for_update=True) if r.payment_intent_id else None
+        if await refund_block(session, intent, r):
+            continue  # already returned another way: stays FAILED for Financial Ops to close
         try:
             result = await asyncio.to_thread(get_provider().refund, intent.provider_ref if intent else None, r.amount_minor,
                                              r.currency, idempotency_key=f"{r.escrow_refund_id}:{clock.now().date().isoformat()}")

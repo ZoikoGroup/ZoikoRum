@@ -277,7 +277,7 @@ export function RequestDetailPage() {
             const p = byRequest.get(m.id)
             const best = !accepted ? bestMatch(proposals) : null
             return p ? <ProposalCard key={m.id} p={p} busy={busy} canDecide={!accepted} best={best?.id === p.id ? best.reasons : null}
-              onAccept={() => { if (confirm(`Accept ${p.professional.displayName}'s proposal for ${formatMoney(p.total)}?${group.members.length > 1 ? ' The other proposals for this request will be closed.' : ''}`)) act(() => proposalApi.accept(p.id), 'Proposal accepted.') }}
+              onAccept={() => { if (confirm(`Accept ${p.professional.displayName}'s proposal for ${formatMoney(p.total)}${p.feeQuote?.payer === 'BUYER' ? ` (${formatMoney(p.feeQuote.buyerTotal)} with the platform fee)` : ''}?${group.members.length > 1 ? ' The other proposals for this request will be closed.' : ''}`)) act(() => proposalApi.accept(p.id), 'Proposal accepted.') }}
               onReject={(reason, note) => act(() => proposalApi.reject(p.id, reason, note), 'Proposal declined.')}
               onDecideChange={(changeId, accept) => act(() => proposalApi.decideScopeChange(p.id, changeId, accept),
                 accept ? 'Scope change accepted: it becomes part of the agreed scope.' : 'Scope change rejected.')}
@@ -306,7 +306,7 @@ export function RequestDetailPage() {
               <dt>Objective</dt><dd>{req.objective}</dd>
               <dt>Engagement</dt><dd>{LABEL[req.engagementType]}</dd>
               <dt>Start</dt><dd>{fmtDate(req.desiredStartDate)} · {DURATION_LABEL[req.estimatedDuration]}</dd>
-              <dt>Delivery</dt><dd>{LABEL[req.deliveryMode]}{req.location ? ` · ${req.location}` : ''}</dd>
+              <dt>Delivery</dt><dd>{LABEL[req.deliveryMode]}{req.location ? ` · ${req.location}` : ''}{req.workCountry ? ` (${req.workCountry})` : ''}</dd>
               <dt>Budget</dt><dd>{budgetText(req.budget)}</dd>
               <dt>NDA</dt><dd>{req.ndaRequired ? 'Required before proposal' : 'Not required'}</dd>
               {req.pricingPreferences.length > 0 && <><dt>Prefers</dt><dd>{req.pricingPreferences.map((p) => PRICING_PREFS.find(([v]) => v === p)?.[1]).join(' / ')}</dd></>}
@@ -336,7 +336,7 @@ function CompareProposals({ proposals }: { proposals: Proposal[] }) {
   const live = proposals.filter((p) => p.status !== 'WITHDRAWN')
   const rows: [string, (p: Proposal) => React.ReactNode][] = [
     ['Trust light', (p) => <TrustLight tier={p.professional.tier} />],
-    ['Price', (p) => <strong>{formatMoney(p.total)}</strong>],
+    ['Price', (p) => <><strong>{formatMoney(p.total)}</strong>{p.feeQuote?.payer === 'BUYER' && <div className="small">{formatMoney(p.feeQuote.buyerTotal)} with the platform fee</div>}</>],
     ['Pricing model', (p) => LABEL[p.pricingModel] ?? p.pricingModel],
     ['Vs your budget', (p) => p.deltas.find((d) => d.field === 'price')?.status.toLowerCase() ?? '—'],
     ['Timeline', (p) => `${fmtDate(p.startDate)} – ${fmtDate(p.endDate)}`],
@@ -426,6 +426,7 @@ function ProposalCard({ p, busy, canDecide, best, onAccept, onReject, onRevise, 
       <div className="name-row"><Avatar name={p.professional.displayName} photoUrl={p.professional.photoUrl} size={44} />
         <span><strong>{p.professional.displayName}</strong> <TrustLight tier={p.professional.tier} /><br /><span className="muted small">{p.professional.headline}</span></span>
         <span style={{ marginLeft: 'auto', textAlign: 'right' }}><strong className="big-price">{formatMoney(p.total)}</strong><br />
+          {p.feeQuote && <><span className="small">{p.feeQuote.payer === 'BUYER' ? `+ ${formatMoney(p.feeQuote.fee)} platform fee = ${formatMoney(p.feeQuote.buyerTotal)}` : 'No platform fee on top'} · {p.feeQuote.reference}</span><br /></>}
           <span className={`badge ${st.tone}`}>{st.label}</span></span></div>
       {best && <p className="best-match" title={best.join(' · ')}><span className="badge green">Best match</span>
         <span className="small">Why this proposal matches: {best.join(' · ')}</span></p>}

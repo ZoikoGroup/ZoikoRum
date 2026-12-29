@@ -1,10 +1,15 @@
 """Stripe hosted Checkout and Connect. This adapter does not claim to provide legal escrow."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import httpx
 
 from zoikorum.domains.payments.providers import ChargeResult, PayoutResult, verify_signature
+from zoikorum.shared import clock
 from zoikorum.shared.errors import ServiceUnavailable, ValidationFailed
+
+LOOKUP_DAYS = 90  # how far back a bank payout is looked for before it is sent again
 
 
 class StripeProvider:
@@ -71,16 +76,31 @@ class StripeProvider:
     def create_payout_account(self, *args):
         raise ValidationFailed("Bank details must be collected on the payment partner's hosted onboarding page", code="HOSTED_ONBOARDING_REQUIRED")
 
+    def _already_made(self, path, metadata, params, *, account=None, ended=()):
+        """The movement an earlier try made although its answer was lost. Stripe forgets an Idempotency-Key after 24 hours,
+        so a later retry (a restart, staff replaying it) would move the money again; it is looked up first. If the lookup
+        fails nothing is sent."""
+        for item in self.pages(path, params, account):
+            found = item.get("metadata") or {}
+            if item.get("status") not in ended and all(str(found.get(k, "")).split(":")[0] == v for k, v in metadata.items()):
+                return item
+        return None
+
     def payout(self, account_ref, amount_minor, currency, *, idempotency_key=None):
         if not idempotency_key:
             raise ValidationFailed("A durable payout reference is required")
-        result = self.request("POST", "transfers", {"destination": account_ref, "amount": str(amount_minor),
-            "currency": currency.lower(), "metadata[payoutReference]": idempotency_key}, key="transfer:" + idempotency_key)
+        made = self._already_made("transfers", {"payoutReference": idempotency_key}, {"transfer_group": idempotency_key})
+        result = made or self.request("POST", "transfers", {"destination": account_ref, "amount": str(amount_minor),
+            "currency": currency.lower(), "transfer_group": idempotency_key,
+            "metadata[payoutReference]": idempotency_key}, key="transfer:" + idempotency_key)
         return PayoutResult(True, provider_ref=result["id"], pending=True)
 
     def bank_payout(self, account_ref, amount_minor, currency, *, idempotency_key):
-        result = self.request("POST", "payouts", {"amount": str(amount_minor), "currency": currency.lower(),
-            "metadata[payoutReference]": idempotency_key.split(":", 1)[0]}, key="payout:" + idempotency_key, account=account_ref)
+        reference, _, attempt = idempotency_key.partition(":")
+        since = int((clock.now() - timedelta(days=LOOKUP_DAYS)).timestamp())
+        made = self._already_made("payouts", {"payoutReference": reference, "payoutAttempt": attempt}, {"created[gte]": since}, account=account_ref)
+        result = made or self.request("POST", "payouts", {"amount": str(amount_minor), "currency": currency.lower(),
+            "metadata[payoutReference]": reference, "metadata[payoutAttempt]": attempt}, key="payout:" + idempotency_key, account=account_ref)
         return PayoutResult(True, provider_ref=result["id"], pending=True)
 
     def refund(self, charge_ref, amount_minor, currency, *, idempotency_key=None):
@@ -89,7 +109,10 @@ class StripeProvider:
         payment_intent = self.request("GET", "checkout/sessions/" + charge_ref).get("payment_intent")
         if not payment_intent:
             raise ValidationFailed("The original checkout has not completed")
-        result = self.request("POST", "refunds", {"payment_intent": payment_intent, "amount": str(amount_minor),
+        # The daily retry adds the date to the key; the refund itself is the part before it. One that failed may be sent again.
+        made = self._already_made("refunds", {"refundReference": idempotency_key.split(":")[0]}, {"payment_intent": payment_intent},
+                                  ended=("failed", "canceled"))
+        result = made or self.request("POST", "refunds", {"payment_intent": payment_intent, "amount": str(amount_minor),
                               "metadata[refundReference]": idempotency_key},
                               key="refund:" + idempotency_key)
         return PayoutResult(True, provider_ref=result["id"], pending=result.get("status") != "succeeded")
@@ -137,7 +160,9 @@ class StripeProvider:
             mapped = "charge.failed"
         elif kind in ("payout.paid", "payout.failed"):
             mapped = kind
-            data.update(message=obj.get("failure_message"), account=event.get("account"), releaseReference=obj.get("metadata", {}).get("payoutReference"))
+            metadata = obj.get("metadata", {})
+            data.update(message=obj.get("failure_message"), account=event.get("account"), releaseReference=metadata.get("payoutReference"),
+                        attempt=int(metadata["payoutAttempt"]) if str(metadata.get("payoutAttempt", "")).isdigit() else None)
         elif kind == "transfer.created":
             mapped = "transfer.created"
             data.update(account=obj.get("destination"), releaseReference=obj.get("metadata", {}).get("payoutReference"))

@@ -27,6 +27,7 @@ class OrganizationSummary:
     country: str
     status: str  # ACTIVE | SUSPENDED
     business_context: str | None  # STARTUP|SME|MID_MARKET|ENTERPRISE|INDIVIDUAL
+    time_zone: str | None = None  # IANA name, e.g. Europe/London
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ async def get_organization(session: AsyncSession, org_id: uuid.UUID) -> Organiza
     o = await session.get(Organization, org_id)
     if o is None:
         return None
-    return OrganizationSummary(o.id, o.name, o.org_type, o.country, o.status, o.business_context)
+    return OrganizationSummary(o.id, o.name, o.org_type, o.country, o.status, o.business_context, o.time_zone)
 
 
 async def get_member_roles(session: AsyncSession, org_id: uuid.UUID, identity_id: uuid.UUID) -> frozenset[str]:

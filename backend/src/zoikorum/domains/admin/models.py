@@ -144,6 +144,27 @@ class FeatureSwitch(Base, UUIDPk, Timestamps):
     changed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
+class MarketRule(Base, UUIDPk, Timestamps):
+    """Whether new engagements may be offered for a combination ("*" = any); see admin/markets.py."""
+    __tablename__ = "market_rules"
+    __table_args__ = (UniqueConstraint("buyer_country", "professional_country", "profession", "currency",
+                                       "buyer_type", "work_country", "operating_entity", "payment_partner",
+                                       name="uq_market_rules_combination"), {"schema": "admin"})
+    buyer_country: Mapped[str] = mapped_column(String(2), nullable=False)
+    professional_country: Mapped[str] = mapped_column(String(2), nullable=False)
+    profession: Mapped[str] = mapped_column(String(100), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    buyer_type: Mapped[str] = mapped_column(String(20), nullable=False, default="*", server_default="*")  # INDIVIDUAL | BUSINESS | ENTERPRISE
+    work_country: Mapped[str] = mapped_column(String(2), nullable=False, default="*", server_default="*")  # where the work is done
+    operating_entity: Mapped[str] = mapped_column(String(200), nullable=False, default="*", server_default="*")
+    payment_partner: Mapped[str] = mapped_column(String(30), nullable=False, default="*", server_default="*")
+    open: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    authority: Mapped[str] = mapped_column(String(500), nullable=False)
+    review_on: Mapped[date | None] = mapped_column(Date)
+    notice: Mapped[str | None] = mapped_column(String(500))
+    changed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+
 class FeatureFlag(Base, UUIDPk, Timestamps):
     """Gradual rollout of a feature defined in code (admin/flags.py): a percentage of people, plus named organisations."""
     __tablename__ = "feature_flags"

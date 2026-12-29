@@ -1,5 +1,6 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { fromMinor } from '../lib/currencies'
 import { Icon, type IconName, type Tone } from './dashboard'
 
 /* Staff console building blocks (admin designs D01–D24): page header, KPI strip, panels, count tabs, filter bar,
@@ -322,4 +323,4 @@ export function dueText(d: string | null | undefined): { text: string; late: boo
   return { text: `${days} day${days === 1 ? '' : 's'} left`, late: false }
 }
 export const money = (minor: number | null | undefined, currency = 'USD') =>
-  minor == null ? '—' : new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(minor / 100)
+  minor == null ? '—' : new Intl.NumberFormat(undefined, { style: 'currency', currency, maximumFractionDigits: 0 }).format(fromMinor(minor, currency))

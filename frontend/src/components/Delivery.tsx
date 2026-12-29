@@ -5,6 +5,7 @@ import {
 } from '../api/contracts'
 import { DOC_ACCEPT, toUpload, type StoredFile } from '../api/files'
 import { formatMoney } from '../api/orgs'
+import { formatDeadline } from '../lib/deadlines'
 import { Icon, type IconName } from './dashboard'
 import { FileLink, FileLinks } from './FileLink'
 import { ErrorAlert, useDialog } from './ui'
@@ -408,7 +409,7 @@ export function ReviewPanel({ m, c, busy, onDecide, onPartial, acceptBlocked }: 
       <div className="delivery-top">
         <div><h3 style={{ margin: 0 }}>Review {latest?.revisionNumber ? `revision ${latest.revisionNumber}` : 'the delivery'}</h3>
           <p className="muted small" style={{ margin: '2px 0 0' }}>{latest ? `Delivered ${new Date(latest.submittedAt).toLocaleString()}` : ''}
-            {m.acceptanceDueAt && ` · review by ${new Date(m.acceptanceDueAt).toLocaleDateString()}`}</p></div>
+            {m.acceptanceDueAt && ` · review by ${formatDeadline(m.acceptanceDueAt, c.terms.timeZone)}`}</p></div>
         <span className="save-state">{reviewed} of {items.length} reviewed</span>
       </div>
       <div className="bar big"><span style={{ width: `${items.length ? (reviewed / items.length) * 100 : 0}%` }} /></div>
@@ -446,7 +447,7 @@ export function ReviewPanel({ m, c, busy, onDecide, onPartial, acceptBlocked }: 
         <span className="small">{changes.length
           ? <>Sending back <strong>{changes.length}</strong> item{changes.length > 1 ? 's' : ''}; items you did not mark count as good.</>
           : <>Accepting releases <strong>{formatMoney(m.amount)}</strong> from escrow to the professional.</>}</span>
-        <span className="row" style={{ flexWrap: 'nowrap' }}>
+        <span className="row">
           {reviewed < items.length && !changes.length && <button type="button" className="btn btn-ghost btn-sm"
             onClick={() => setPicked(Object.fromEntries(items.map((i) => [i.key, { verdict: 'MET' as Verdict, comment: '' }])))}>Mark all as good</button>}
           {onPartial && !m.partialOffer && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onPartial}>Accept for less…</button>}
@@ -458,7 +459,7 @@ export function ReviewPanel({ m, c, busy, onDecide, onPartial, acceptBlocked }: 
       </div>
 
       {confirming && <Modal title={`Accept M${m.sequence}?`} onClose={() => setConfirming(false)}>
-        <p style={{ marginTop: 0 }}>This releases <strong>{formatMoney(m.amount)}</strong> from escrow to the professional (minus the platform fee).
+        <p style={{ marginTop: 0 }}>This releases <strong>{formatMoney(m.amount)}</strong> from escrow to the professional, on the fee terms in your agreement.
           It cannot be undone.</p>
         <ul className="send-summary">{items.map((i) => <li key={i.key}><span className="ok-text">✓</span><span>{i.title}</span></li>)}</ul>
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>

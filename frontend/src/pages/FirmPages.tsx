@@ -5,6 +5,7 @@ import { FIRM_ROLE_INFO, firmApi, formatMoney, type Firm, type FirmMember, type 
 import { messagingApi } from '../api/messaging'
 import { notificationApi } from '../api/notifications'
 import { taxonomyApi, type TaxonomySpecialization } from '../api/professional'
+import { toMinor } from '../lib/currencies'
 import { verificationApi, type VerificationCase } from '../api/verification'
 import { ChecksPanel } from './VerificationPages'
 import { useAuth } from '../auth/AuthContext'
@@ -355,7 +356,7 @@ export function FirmOfferingsPanel({ firm, isAdmin }: { firm: Firm; isAdmin: boo
     try {
       await firmApi.createOffering(firm.id, { title: form.title.trim(), summary: form.summary.trim(), specialization: form.specialization,
         engagementTypes: form.engagementTypes, pricingModel: form.pricingModel,
-        startingPriceMinor: priceNum !== null ? Math.round(priceNum * 100) : null, currency: priceNum !== null ? form.currency : null,
+        startingPriceMinor: priceNum !== null ? toMinor(priceNum, form.currency) : null, currency: priceNum !== null ? form.currency : null,
         deliveredBy: form.deliveredBy })
       setForm(NO_OFFERING)
       setTitleShown(false)

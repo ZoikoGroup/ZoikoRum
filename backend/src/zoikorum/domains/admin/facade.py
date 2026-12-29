@@ -41,6 +41,14 @@ async def flag_enabled(session: AsyncSession, key: str, identity_id: uuid.UUID |
 
 
 
+async def market_closed(session: AsyncSession, buyer_country: str | None, professional_country: str | None, profession: str | None,
+                        currency: str | None, buyer_type: str | None = None,
+                        work_countries: tuple[str | None, ...] = (None,)) -> tuple[str, str | None] | None:
+    """(notice, rule id) when new engagements for this combination may not go ahead (admin/markets.py), otherwise None."""
+    from zoikorum.domains.admin import markets
+    return await markets.closed_notice(session, buyer_country, professional_country, profession, currency, buyer_type, work_countries)
+
+
 # ---- Maker-checker approvals (admin/approvals.py) ---------------------------------------------------------------------
 
 from zoikorum.domains.admin.schemas import ApprovalRequestOut  # noqa: E402,F401  (response model of 202 answers)

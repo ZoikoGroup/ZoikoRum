@@ -1,3 +1,4 @@
+import { deadlineDay } from './deadlines'
 import type { Contract, MilestoneStatus } from '../api/contracts'
 import type { Payout } from '../api/escrow'
 import type { Money } from '../api/orgs'
@@ -74,7 +75,7 @@ export function earningsRows(contracts: Contract[], payouts: Payout[]): Earnings
       if (!status) continue
       rows.push({ key: `m:${m.id}`, contractId: c.id, engagement: c.title, milestone: `M${m.sequence} ${m.title}`, amount: m.amount, status,
         detail: status === 'On hold' ? 'Held until the dispute is resolved' : null,
-        eta: status === 'Under review' ? m.acceptanceDueAt : m.dueDate })
+        eta: status !== 'Under review' ? m.dueDate : m.acceptanceDueAt && deadlineDay(m.acceptanceDueAt, c.terms?.timeZone) })
     }
   }
   for (const p of payouts) {

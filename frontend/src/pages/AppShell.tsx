@@ -47,6 +47,7 @@ const STAFF_NAV: { title: string; items: NavItem[] }[] = [
     { to: `${P}/trust-safety`, label: 'Trust & Safety', icon: 'shield', cap: 'safety.read' },
     { to: `${P}/dispute-resolution`, label: 'Dispute Resolution', icon: 'scale', cap: 'disputes.read' },
     { to: `${P}/audit-evidence`, label: 'Audit & Evidence', icon: 'contract', cap: 'audit.read' },
+    { to: `${P}/markets`, label: 'Market Permissions', icon: 'lock', cap: 'markets.read' },
   ] },
   { title: 'Engagement Operations', items: [
     { to: `${P}/engagement-oversight`, label: 'Engagement Oversight', icon: 'briefcase', cap: 'engagements.read' },
@@ -57,6 +58,7 @@ const STAFF_NAV: { title: string; items: NavItem[] }[] = [
     { to: `${P}/protected-payments`, label: 'Protected Payments', icon: 'wallet', cap: 'payments.read' },
     { to: `${P}/reconciliation`, label: 'Reconciliation', icon: 'refresh', cap: 'recon.read' },
     { to: `${P}/financial-exceptions`, label: 'Financial Exceptions', icon: 'alert', cap: 'finexceptions.read' },
+    { to: `${P}/platform-fees`, label: 'Platform Fees', icon: 'wallet', cap: 'fees.read' },
   ] },
   { title: 'Platform Reliability', items: [
     { to: `${P}/incident-command`, label: 'Incident Command', icon: 'alert', cap: 'incidents.read' },
@@ -363,7 +365,7 @@ export default function AppShell() {
             </>}
           </div>
           <details ref={userMenuRef} className="user-menu-pop">
-            <summary>
+            <summary aria-label={`Account menu: ${user.displayName}, ${roleName}`}>
               <span className="avatar" aria-hidden>{initials}</span>
               <span className="who"><strong>{user.displayName}</strong><span>{roleName}</span></span>
             </summary>

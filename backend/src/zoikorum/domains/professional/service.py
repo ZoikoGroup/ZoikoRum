@@ -336,8 +336,8 @@ async def set_jurisdictions(session: AsyncSession, actor: Actor, body: Jurisdict
 
 
 async def _set_firm_link(session: AsyncSession, pro: Professional, firm_id: uuid.UUID | None) -> None:
-    pro.firm_id = firm_id
-    _evt(session, E.PROFILE_UPDATED, pro, changes=["firm"], firmId=firm_id)
+    previous, pro.firm_id = pro.firm_id, firm_id
+    _evt(session, E.PROFILE_UPDATED, pro, changes=["firm"], firmId=firm_id, previousFirmId=previous)
     await session.flush()
 
 

@@ -32,6 +32,7 @@ class AllocationOut(BaseModel):
     state: str
     released: MoneyDTO
     fee: MoneyDTO
+    buyerFee: MoneyDTO  # paid by the buyer on top of the amount (zero when the professional pays the fee)
     fundedAt: datetime | None
     releasedAt: datetime | None
     releaseReference: str | None = None  # shown on "Funds released": the release's transaction reference
@@ -42,6 +43,7 @@ class AllocationOut(BaseModel):
 class FundingOut(BaseModel):
     id: uuid.UUID
     amount: MoneyDTO
+    fee: MoneyDTO  # buyer-paid platform fee, charged on top of the amount
     milestoneIds: list[uuid.UUID]
     status: str
     failureMessage: str | None
@@ -91,6 +93,7 @@ class EscrowOut(BaseModel):
     refunded: MoneyDTO
     unfunded: MoneyDTO
     feeBps: int
+    feePayer: Literal["BUYER", "PROFESSIONAL"]
     allocations: list[AllocationOut]
     fundings: list[FundingOut]
     viewerRole: str

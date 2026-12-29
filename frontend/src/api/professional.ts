@@ -1,4 +1,5 @@
 import { allPages, api } from './client'
+import { toMajor as minorToMajor } from '../lib/currencies'
 import type { Money } from './orgs'
 
 // ---- Capability taxonomy (public) ----------------------------------------------
@@ -300,8 +301,7 @@ export const proApi = {
 }
 
 /** Major-unit text ("1500.50") <-> integer minor units. Two-decimal currencies only for now. */
-export const toMinor = (major: string) => Math.round(Number(major) * 100)
-export const toMajor = (m: Money | null) => (m ? String(m.amountMinor / 100) : '')
+export const toMajor = (m: Money | null) => (m ? minorToMajor(m.amountMinor, m.currency) : '')
 
 // ---- Review replies, sign-up referral codes and procurement requests ----------------------------------------------
 

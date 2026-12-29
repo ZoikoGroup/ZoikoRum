@@ -103,6 +103,8 @@ class PayoutStatementOut(BaseModel):
     gross: MoneyDTO
     fee: MoneyDTO
     feeBps: int
+    feeReference: str | None = None  # the proposal's fee quote
+    feePayer: Literal["BUYER", "PROFESSIONAL"]  # BUYER: the client paid it on top, nothing was taken from this payout
     net: MoneyDTO
     engagement: PayoutEngagementOut
     client: PayoutClientOut
@@ -125,6 +127,7 @@ class InvoiceOut(BaseModel):
     contractId: uuid.UUID
     milestoneId: uuid.UUID | None
     lines: list[dict]
+    feeReference: str | None = None  # the proposal's fee quote
     tax: MoneyDTO
     total: MoneyDTO
     issuedAt: datetime
@@ -136,6 +139,7 @@ class ChargeOut(BaseModel):
     amount: MoneyDTO
     status: str
     methodLabel: str
+    feeReference: str | None = None  # the proposal's fee quote
     failureMessage: str | None
     createdAt: datetime
     capturedAt: datetime | None

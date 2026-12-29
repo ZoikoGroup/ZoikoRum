@@ -3,7 +3,8 @@ from __future__ import annotations
 from fastapi import Response, APIRouter
 from pydantic import BaseModel, Field
 
-from zoikorum.domains.admin import approvals, service, switches
+from zoikorum.domains.admin import approvals, markets, service, switches
+from zoikorum.domains.escrow import facade as escrow_facade
 from zoikorum.domains.admin.incidents import IncidentIn, IncidentUpdateIn
 from zoikorum.shared.auth import OptionalActor, CurrentActor
 from zoikorum.shared.redaction import redact
@@ -146,6 +147,42 @@ async def set_switch(key: str, body: SwitchIn, actor: CurrentActor, session: DbS
     (POST /v1/admin/approval-requests/{id}/decision). Money switches: Platform Admin or Financial Operations; the
     others: Platform Admin."""
     return await approvals.request(session, actor, "SWITCH_CHANGE", {"key": key, "paused": body.paused}, body.reason)
+
+
+class MarketIn(markets.MarketPayload):
+    reason: str = Field(min_length=10, max_length=500)
+
+
+@router.get("/v1/admin/markets")
+async def list_markets(actor: CurrentActor, session: DbSession) -> dict:
+    """Staff: where new engagements may be offered, on whose authority, and which rules are due for review."""
+    await service.staff(session, actor, Cap.MARKETS_READ)
+    return await markets.list_rules(session)
+
+
+@router.put("/v1/admin/markets", status_code=202, response_model=ApprovalRequestOut)
+async def set_market(body: MarketIn, actor: CurrentActor, session: DbSession) -> dict:
+    """Ask to open or close a market (step-up, reason, legal authority). 202: a maker-checker request (MARKET_CHANGE); it takes
+    effect when a second person in Legal or Compliance approves it."""
+    return await approvals.request(session, actor, "MARKET_CHANGE", body.model_dump(mode="json", exclude={"reason"}), body.reason)
+
+
+class FeeScheduleIn(escrow_facade.FeeSchedulePayload):
+    reason: str = Field(min_length=10, max_length=500)
+
+
+@router.get("/v1/admin/fee-schedules")
+async def list_fee_schedules(actor: CurrentActor, session: DbSession) -> dict:
+    """Staff: every published platform fee, newest first, with who pays it, the signed decision and the one in force."""
+    await service.staff(session, actor, Cap.FEES_READ)
+    return await escrow_facade.list_fee_schedules(session)
+
+
+@router.post("/v1/admin/fee-schedules", status_code=202, response_model=ApprovalRequestOut)
+async def request_fee_schedule(body: FeeScheduleIn, actor: CurrentActor, session: DbSession) -> dict:
+    """Ask to publish a platform fee (step-up, reason, signed decision). 202: a maker-checker request (FEE_SCHEDULE_CHANGE); it
+    applies to proposals sent after a second person approves it, never to a proposal or agreement that already has its fee."""
+    return await approvals.request(session, actor, "FEE_SCHEDULE_CHANGE", body.model_dump(mode="json", exclude={"reason"}), body.reason)
 
 
 # ---- Maker-checker approvals for privileged staff actions (admin/approvals.py) -----------------------------------------

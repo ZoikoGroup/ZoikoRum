@@ -45,6 +45,14 @@ async def get_request(session: AsyncSession, request_id: uuid.UUID) -> RequestSu
                           status=r.status, nda_required=r.nda_required)
 
 
+async def market_facts(session: AsyncSession, request_id: uuid.UUID) -> dict:
+    """Policy attributes for the market check: what the engagement is about and where the work is done."""
+    from zoikorum.domains.proposal.service import market_facts as facts
+
+    r = await session.get(ProposalRequest, request_id)
+    return facts(r) if r else {}
+
+
 async def assistance_brief(session: AsyncSession, request_id: uuid.UUID) -> dict | None:
     r = await session.get(ProposalRequest, request_id)
     if not r:

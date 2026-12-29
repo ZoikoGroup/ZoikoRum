@@ -22,11 +22,13 @@ OLD_SIDEBAR: dict[str, set[str] | None] = {
     "D09": ALL,
     "D10": {"MEDIATOR", "LEGAL", "PLATFORM_ADMIN"},
     "D11": ALL,
+    "MARKETS": {"LEGAL", "COMPLIANCE_OFFICER", "PLATFORM_ADMIN", "FINANCIAL_OPS"},  # added later (closure addendum R5)
     "D12": {"PLATFORM_ADMIN", "COMPLIANCE_OFFICER", "LEGAL", "MEDIATOR", "FINANCIAL_OPS"},
     "D13": {"PLATFORM_ADMIN", "COMPLIANCE_OFFICER", "LEGAL", "MEDIATOR", "FINANCIAL_OPS"},
     "D14": {"PLATFORM_ADMIN"},
     "D15": {"FINANCIAL_OPS", "PLATFORM_ADMIN"}, "D16": {"FINANCIAL_OPS", "PLATFORM_ADMIN"},
     "D17": {"FINANCIAL_OPS", "PLATFORM_ADMIN"},
+    "FEES": {"FINANCIAL_OPS", "PLATFORM_ADMIN", "LEGAL"},  # added later (closure addendum R3)
     "D18": ALL,
     "D19": {"FINANCIAL_OPS", "PLATFORM_ADMIN"}, "D20": {"FINANCIAL_OPS", "PLATFORM_ADMIN"},
     "D21": {"FINANCIAL_OPS", "PLATFORM_ADMIN"},
@@ -40,12 +42,12 @@ OLD_SIDEBAR: dict[str, set[str] | None] = {
 # Snapshot of the role -> capability table. A change here is an access change: review it as one.
 SNAPSHOT: dict[str, list[str]] = {
     "AI_SAFETY_REVIEWER": ['ai.prompts.manage', 'ai.read', 'analytics.read', 'approvals.read', 'audit.read', 'dashboard.read', 'incidents.operate', 'incidents.read', 'safety.read', 'search.staff', 'work.read'],
-    "COMPLIANCE_OFFICER": ['analytics.kpis.read', 'analytics.read', 'approvals.read', 'audit.chain.verify', 'audit.export', 'audit.read', 'audit.records.read', 'contracts.detail.read', 'contracts.read', 'dashboard.read', 'engagements.read', 'enterprise.decide', 'enterprise.read', 'incidents.operate', 'incidents.read', 'organizations.read', 'professionals.read', 'safety.read', 'search.staff', 'trust.records.read', 'verification.decide', 'verification.read', 'verification.subject.read', 'work.read'],
+    "COMPLIANCE_OFFICER": ['analytics.kpis.read', 'analytics.read', 'approvals.read', 'audit.chain.verify', 'audit.export', 'audit.read', 'audit.records.read', 'contracts.detail.read', 'contracts.read', 'dashboard.read', 'engagements.read', 'enterprise.decide', 'enterprise.read', 'incidents.operate', 'incidents.read', 'markets.read', 'organizations.read', 'professionals.read', 'safety.read', 'search.staff', 'trust.records.read', 'verification.decide', 'verification.read', 'verification.subject.read', 'work.read'],
     "EXECUTIVE": ['analytics.read', 'approvals.read', 'audit.read', 'dashboard.read', 'ethics.conflicts.read', 'incidents.lead', 'incidents.operate', 'incidents.read', 'safety.approve_severe', 'safety.override', 'safety.read', 'search.staff', 'work.read'],
-    "FINANCIAL_OPS": ['analytics.kpis.read', 'analytics.read', 'approvals.read', 'audit.read', 'contracts.read', 'dashboard.read', 'dlq.read', 'dlq.replay', 'dlq.replay_financial', 'engagements.read', 'finexceptions.read', 'health.read', 'incidents.operate', 'incidents.read', 'payments.ops', 'payments.read', 'recon.operate', 'recon.read', 'safety.read', 'search.staff', 'switches.read', 'switches.request_money', 'work.read'],
-    "LEGAL": ['analytics.kpis.read', 'analytics.read', 'approvals.read', 'audit.archives.read', 'audit.export', 'audit.read', 'audit.records.read', 'contracts.detail.read', 'contracts.read', 'dashboard.read', 'disputes.adjudicate', 'disputes.read', 'disputes.retention.read', 'engagements.read', 'ethics.conflicts.read', 'incidents.lead', 'incidents.operate', 'incidents.read', 'safety.appeals.decide', 'safety.approve', 'safety.approve_severe', 'safety.read', 'safety.referral', 'safety.reports.confidential', 'safety.reports.read', 'safety.reverse', 'search.staff', 'work.read'],
+    "FINANCIAL_OPS": ['analytics.kpis.read', 'analytics.read', 'approvals.read', 'audit.read', 'contracts.read', 'dashboard.read', 'dlq.read', 'dlq.replay', 'dlq.replay_financial', 'engagements.read', 'fees.read', 'fees.request', 'finexceptions.read', 'health.read', 'incidents.operate', 'incidents.read', 'markets.read', 'payments.ops', 'payments.read', 'recon.operate', 'recon.read', 'safety.read', 'search.staff', 'switches.read', 'switches.request_money', 'work.read'],
+    "LEGAL": ['analytics.kpis.read', 'analytics.read', 'approvals.read', 'audit.archives.read', 'audit.export', 'audit.read', 'audit.records.read', 'contracts.detail.read', 'contracts.read', 'dashboard.read', 'disputes.adjudicate', 'disputes.read', 'disputes.retention.read', 'engagements.read', 'ethics.conflicts.read', 'fees.read', 'incidents.lead', 'incidents.operate', 'incidents.read', 'markets.read', 'markets.request', 'safety.appeals.decide', 'safety.approve', 'safety.approve_severe', 'safety.read', 'safety.referral', 'safety.reports.confidential', 'safety.reports.read', 'safety.reverse', 'search.staff', 'work.read'],
     "MEDIATOR": ['analytics.read', 'approvals.read', 'audit.read', 'contracts.detail.read', 'contracts.read', 'dashboard.read', 'disputes.assign', 'disputes.mediate', 'disputes.read', 'engagements.read', 'incidents.operate', 'incidents.read', 'safety.read', 'search.staff', 'work.read'],
-    "PLATFORM_ADMIN": ['accounts.read', 'accounts.reset_mfa', 'analytics.kpis.read', 'analytics.read', 'analytics.rebuild', 'api_keys.manage', 'approvals.read', 'assignments.manage', 'audit.archives.read', 'audit.chain.verify', 'audit.export', 'audit.read', 'audit.records.read', 'configuration.read', 'contracts.detail.read', 'contracts.read', 'dashboard.read', 'disputes.assign', 'disputes.read', 'disputes.retention.read', 'dlq.read', 'dlq.replay', 'engagements.read', 'ethics.conflicts.read', 'finexceptions.read', 'flags.manage', 'health.read', 'iam.read', 'iam.request', 'identity_cases.read', 'identity_cases.resolve', 'incidents.lead', 'incidents.operate', 'incidents.read', 'organizations.read', 'payments.ops', 'payments.read', 'professionals.read', 'recon.operate', 'recon.read', 'safety.read', 'safety.risk.read', 'search.reindex', 'search.staff', 'support.read', 'support.reply', 'switches.read', 'switches.request', 'switches.request_money', 'taxonomy.edit', 'taxonomy.read', 'trust.records.read', 'verification.subject.read', 'work.read'],
+    "PLATFORM_ADMIN": ['accounts.read', 'accounts.reset_mfa', 'analytics.kpis.read', 'analytics.read', 'analytics.rebuild', 'api_keys.manage', 'approvals.read', 'assignments.manage', 'audit.archives.read', 'audit.chain.verify', 'audit.export', 'audit.read', 'audit.records.read', 'configuration.read', 'contracts.detail.read', 'contracts.read', 'dashboard.read', 'disputes.assign', 'disputes.read', 'disputes.retention.read', 'dlq.read', 'dlq.replay', 'engagements.read', 'ethics.conflicts.read', 'fees.read', 'finexceptions.read', 'flags.manage', 'health.read', 'iam.read', 'iam.request', 'identity_cases.read', 'identity_cases.resolve', 'incidents.lead', 'incidents.operate', 'incidents.read', 'markets.read', 'markets.request', 'organizations.read', 'payments.ops', 'payments.read', 'professionals.read', 'recon.operate', 'recon.read', 'safety.read', 'safety.risk.read', 'search.reindex', 'search.staff', 'support.read', 'support.reply', 'switches.read', 'switches.request', 'switches.request_money', 'taxonomy.edit', 'taxonomy.read', 'trust.records.read', 'verification.subject.read', 'work.read'],
     "RISK_LEAD": ['analytics.kpis.read', 'analytics.read', 'approvals.read', 'assignments.manage', 'audit.archives.read', 'audit.read', 'dashboard.read', 'ethics.conflicts.read', 'incidents.lead', 'incidents.operate', 'incidents.read', 'safety.act', 'safety.approve', 'safety.assess', 'safety.read', 'safety.reports.confidential', 'safety.reports.read', 'safety.reverse', 'safety.risk.read', 'search.staff', 'trust.records.read', 'work.read'],
     "SUPPORT_AGENT": ['analytics.read', 'approvals.read', 'audit.read', 'dashboard.read', 'incidents.operate', 'incidents.read', 'organizations.read', 'professionals.read', 'safety.read', 'search.staff', 'support.read', 'support.reply', 'work.read'],
     "TS_ANALYST": ['accounts.read', 'analytics.kpis.read', 'analytics.read', 'approvals.read', 'assignments.manage', 'audit.read', 'dashboard.read', 'identity_cases.read', 'identity_cases.resolve', 'incidents.operate', 'incidents.read', 'organizations.read', 'professionals.read', 'safety.act', 'safety.open', 'safety.read', 'safety.reports.read', 'safety.risk.read', 'search.staff', 'trust.records.read', 'verification.subject.read', 'work.read'],
@@ -72,6 +74,8 @@ READ_ENDPOINTS: dict[str, tuple[str, dict]] = {
     Cap.FINEXCEPTIONS_READ: ("/v1/payments/ops/worklist", {}),
     Cap.INCIDENTS_READ: ("/v1/admin/incidents", {}),
     Cap.HEALTH_READ: ("/v1/admin/worker", {}),
+    Cap.MARKETS_READ: ("/v1/admin/markets", {}),
+    Cap.FEES_READ: ("/v1/admin/fee-schedules", {}),
     Cap.SWITCHES_READ: ("/v1/admin/switches", {}),
     Cap.DLQ_READ: ("/v1/admin/dead-letters", {}),
     Cap.IAM_READ: ("/v1/admin/staff", {}),
@@ -133,7 +137,7 @@ async def test_my_capabilities_lists_capabilities_and_destinations_in_registry_o
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["capabilities"] == SNAPSHOT["FINANCIAL_OPS"]
-    assert [d["id"] for d in body["destinations"]] == ["D01", "D02", "D03", "D09", "D11", "D12", "D13", "D15", "D16", "D17",
+    assert [d["id"] for d in body["destinations"]] == ["D01", "D02", "D03", "D09", "D11", "MARKETS", "D12", "D13", "D15", "D16", "D17", "FEES",
                                                        "D18", "D19", "D20", "D21", "APPROVALS"]
     assert body["destinations"][0] == {"id": "D01", "slug": "command-center", "route": "/platform-admin/command-center",
                                        "title": "Command Center", "group": "Overview"}

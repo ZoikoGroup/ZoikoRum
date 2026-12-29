@@ -35,6 +35,7 @@ class PaymentIntent(Base, UUIDPk, Timestamps):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="CREATED")
     provider: Mapped[str] = mapped_column(String(30), nullable=False)
     provider_ref: Mapped[str | None] = mapped_column(String(100))
+    fee_quote_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))  # the proposal's fee quote (escrow/fees.py)
     method_label: Mapped[str] = mapped_column(String(80), nullable=False, default="Card")
     failure_code: Mapped[str | None] = mapped_column(String(60))
     failure_message: Mapped[str | None] = mapped_column(String(300))
@@ -71,6 +72,7 @@ class Payout(Base, UUIDPk, Timestamps):
     milestone_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     gross_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     fee_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fee_quote_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))  # the proposal's fee quote (escrow/fees.py)
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)  # net paid out
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="QUEUED")
@@ -96,6 +98,7 @@ class Invoice(Base, UUIDPk, Timestamps):
     lines: Mapped[list] = mapped_column(JSONB, nullable=False)  # [{description, amountMinor}]
     tax_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fee_quote_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))  # the proposal's fee quote (escrow/fees.py)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 

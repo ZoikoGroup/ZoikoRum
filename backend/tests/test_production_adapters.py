@@ -48,6 +48,8 @@ def test_hosted_checkout_is_pending_and_has_a_durable_request_key():
 def test_transfer_and_bank_payout_are_separate_and_retryable():
     calls = []
     def handle(request):
+        if request.method == "GET":  # was it already made? (test_release_recovery.py)
+            return httpx.Response(200, json={"data": [], "has_more": False})
         calls.append(request)
         return httpx.Response(200, json={"id": "tr_fixture" if request.url.path.endswith("transfers") else "po_fixture"})
     provider = StripeProvider(stripe_settings(), transport=httpx.MockTransport(handle))

@@ -5,7 +5,7 @@ import { api } from './client'
    or REJECTED | EXPIRED | CANCELLED. Asking and deciding both need a fresh two-step code. */
 
 export type ApprovalKind = 'GRANT_PLATFORM_ROLE' | 'REVOKE_PLATFORM_ROLE' | 'SWITCH_CHANGE' | 'FINANCIAL_EXCEPTION_RESOLVE'
-  | 'DEAD_LETTER_REPLAY_FINANCIAL' | 'AUDIT_EXPORT'
+  | 'DEAD_LETTER_REPLAY_FINANCIAL' | 'AUDIT_EXPORT' | 'MARKET_CHANGE' | 'FEE_SCHEDULE_CHANGE'
 export type ApprovalStatus = 'REQUESTED' | 'APPLIED' | 'FAILED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED'
 
 export interface ApprovalPerson { id: string; displayName: string | null; email: string | null }
@@ -40,6 +40,8 @@ export const KIND_LABEL: Record<ApprovalKind, string> = {
   FINANCIAL_EXCEPTION_RESOLVE: 'Close financial exception',
   DEAD_LETTER_REPLAY_FINANCIAL: 'Replay money event',
   AUDIT_EXPORT: 'Audit export',
+  MARKET_CHANGE: 'Market permission',
+  FEE_SCHEDULE_CHANGE: 'Platform fee',
 }
 
 export const STATUS_LABEL: Record<ApprovalStatus, string> = {
