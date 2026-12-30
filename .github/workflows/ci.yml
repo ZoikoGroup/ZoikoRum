@@ -85,7 +85,9 @@ jobs:
       - name: Python dependencies with known vulnerabilities
         run: |
           pip install pip-audit bandit
-          pip-audit -r backend/requirements.txt -r backend/requirements-dev.txt --progress-spinner off
+          # CVE-2026-137940 (Pillow ImageMath crash): no fixed version yet, and neither our code nor fpdf2 uses ImageMath.
+          # Remove this skip and update Pillow once a fixed version is released.
+          pip-audit -r backend/requirements.txt -r backend/requirements-dev.txt --progress-spinner off --ignore-vuln CVE-2026-137940
       - name: Python code scan (medium severity and above)
         run: bandit -q -r backend/src -ll
       - name: JavaScript dependencies with known vulnerabilities
