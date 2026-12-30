@@ -125,10 +125,10 @@ const DEFAULT_POINTS = [
 ]
 
 const HERO_POINTS: [Parameters<typeof Icon>[0]['name'], string][] = [
-  ['users', 'Verified professionals'],
-  ['shield', 'Secure contracts and payments'],
-  ['doc', 'End-to-end engagement management'],
-  ['chart', 'Enterprise-grade compliance and privacy'],
+  ['team', 'Verified professionals'],
+  ['bars', 'Trusted payments'],
+  ['doc', 'Secure contracts'],
+  ['shield', 'Enterprise-grade compliance'],
 ]
 const AUTH_TABS: [string, string][] = [['/login', 'Login'], ['/join', 'Register'], ['/forgot-password', 'Reset Password']]
 
@@ -145,10 +145,8 @@ export function AuthLayout({ children, aside }: { children: ReactNode; aside?: R
     return (
       <main className="auth-split">
         <section className="auth-hero" aria-label="About Zoikorum">
-          {/* Optional light brand logo for the dark panel: drop it at public/auth-logo.png; otherwise the standard logo sits on a soft pill. */}
           <Link to="/" className="auth-hero-logo" aria-label="Zoikorum">
-            <img src="/auth-logo.png" alt="Zoikorum"
-              onError={(e) => { e.currentTarget.src = '/logo.png'; e.currentTarget.parentElement?.classList.add('pill') }} />
+            <img src="/auth-logo.png" alt="Zoikorum" />
           </Link>
           <h2>Professional engagement, <span>done right.</span></h2>
           <p className="auth-hero-sub">Connect, engage and manage professionals with trust, compliance and confidence.</p>
@@ -157,9 +155,7 @@ export function AuthLayout({ children, aside }: { children: ReactNode; aside?: R
               <li key={text}><span className="ico"><Icon name={icon} size={22} /></span>{text}</li>
             ))}
           </ul>
-          {/* Optional product screenshot: drop the exported image at public/auth-hero.png and it appears here. */}
-          <img className="auth-hero-shot" src="/auth-hero.png" alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} />
-          <p className="auth-hero-tag" aria-hidden>People <i>/</i> Projects <i>/</i> Contracts <i>/</i> Payments <i>/</i> Compliance <i>/</i> A stronger tomorrow</p>
+          <p className="auth-hero-tag" aria-hidden><b>People</b><i>/</i>Projects<i>/</i>Contracts<i>/</i>Payments<i>/</i>Compliance<i>/</i>A stronger tomorrow</p>
         </section>
         <section className="auth-panel">
           <div className="auth-sheet">
@@ -172,7 +168,7 @@ export function AuthLayout({ children, aside }: { children: ReactNode; aside?: R
             )}
             <div className="auth-body">{children}</div>
             <footer className="auth-legal">
-              <span><Link to="/legal/privacy">Privacy</Link> · <Link to="/legal/terms">Terms</Link> · <Link to="/legal/accessibility">Accessibility</Link> · <Link to="/app/help">Help</Link></span>
+              <span><Link to="/legal/privacy">Privacy</Link><i>•</i><Link to="/legal/terms">Terms</Link><i>•</i><Link to="/legal/accessibility">Accessibility</Link><i>•</i><Link to="/app/help">Help</Link></span>
               <span>© {new Date().getFullYear()} Zoiko Tech Inc.</span>
             </footer>
           </div>
@@ -272,12 +268,14 @@ export function PasswordInput(props: {
   onChange: (value: string) => void
   autoComplete: 'current-password' | 'new-password'
   invalid?: boolean
+  placeholder?: string
 }) {
   const [visible, setVisible] = useState(false)
   return (
     <div className="password-wrap">
       <input id={props.id} className="input" type={visible ? 'text' : 'password'} autoComplete={props.autoComplete}
-        value={props.value} onChange={(e) => props.onChange(e.target.value)} aria-invalid={props.invalid} />
+        value={props.value} onChange={(e) => props.onChange(e.target.value)} aria-invalid={props.invalid}
+        placeholder={props.placeholder} />
       <button type="button" className="eye" onClick={() => setVisible((v) => !v)}
         aria-label={visible ? 'Hide password' : 'Show password'} aria-pressed={visible} title={visible ? 'Hide password' : 'Show password'}>
         {visible ? (
