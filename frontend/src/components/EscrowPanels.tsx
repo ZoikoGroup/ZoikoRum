@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import type { Contract } from '../api/contracts'
 import { ALLOCATION_STATE, escrowApi, paymentsApi, RELEASE_MODELS, TEST_CARDS, type Escrow, type LedgerLine, type ReleaseModel } from '../api/escrow'
 import { formatMoney, orgApi } from '../api/orgs'
+import { fundingTotals } from '../lib/fees'
 import { saveBlob } from '../lib/exports'
 import { Icon } from './dashboard'
 import { StatCard } from './portal'
@@ -28,9 +29,9 @@ export function FundDialog({ escrow, preselect, onClose, onFunded }: {
   const [busy, setBusy] = useState(false)
   const [configuration, setConfiguration] = useState<Awaited<ReturnType<typeof paymentsApi.configuration>> | null>(null)
   useEffect(() => { paymentsApi.configuration().then(setConfiguration).catch(setError) }, [])
-  const amount = open.filter((x) => picked.includes(x.milestoneId)).reduce((s, x) => s + x.amount.amountMinor, 0)
+  const { work, fee, pay, professional } = fundingTotals(escrow, picked)
+  const buyerPays = escrow.feePayer === 'BUYER'
   const money = (m: number) => formatMoney({ amountMinor: m, currency: escrow.currency })
-  const fee = Math.floor((amount * escrow.feeBps + 5000) / 10000)
 
   return (
     <div ref={dialog} className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="fund-title" onClick={onClose}>
@@ -49,9 +50,10 @@ export function FundDialog({ escrow, preselect, onClose, onFunded }: {
             <strong>{formatMoney(x.amount)}</strong>
           </li>))}</ul>
         <dl className="facts">
-          <dt>You pay now</dt><dd><strong>{money(amount)}</strong></dd>
+          {buyerPays && <><dt>Work</dt><dd>{money(work)}</dd><dt>Platform fee ({feeText(escrow.feeBps)})</dt><dd>{money(fee)}</dd></>}
+          <dt>You pay now</dt><dd><strong>{money(pay)}</strong></dd>
           <dt>Held until</dt><dd>You accept each milestone</dd>
-          <dt>Professional receives</dt><dd>{money(amount - fee)} after the {feeText(escrow.feeBps)} platform fee</dd>
+          <dt>Professional receives</dt><dd>{money(professional)}{buyerPays ? ', the full price' : ` after the ${feeText(escrow.feeBps)} platform fee`}</dd>
           <dt>Taxes</dt><dd>Included in the price where they apply (shown on the invoice)</dd>
         </dl>
         {configuration?.hostedCheckout ? <p>You will enter payment details on the partner’s secure checkout page. Funding is confirmed after payment completes.</p> :
@@ -62,11 +64,11 @@ export function FundDialog({ escrow, preselect, onClose, onFunded }: {
           <div className="small">Neither side can withdraw them. If there is a dispute, they stay frozen until it is resolved.</div></div></div>
         <div className="row" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
           <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" disabled={busy || amount === 0 || !configuration?.configured || screening?.status === 'FLAGGED'} onClick={async () => {
+          <button className="btn btn-primary" disabled={busy || work === 0 || !configuration?.configured || screening?.status === 'FLAGGED'} onClick={async () => {
             setBusy(true)
             setError(null)
             try { onFunded(await escrowApi.fund(escrow.id, { milestoneIds: picked, paymentMethodToken: configuration?.hostedCheckout ? 'hosted_checkout' : token })) } catch (err) { setError(err) } finally { setBusy(false) }
-          }}>{busy ? 'Processing…' : configuration?.hostedCheckout ? 'Prepare secure checkout' : `Pay ${money(amount)} into escrow`}</button>
+          }}>{busy ? 'Processing…' : configuration?.hostedCheckout ? 'Prepare secure checkout' : `Pay ${money(pay)} into escrow`}</button>
         </div>
       </div>
     </div>
@@ -182,16 +184,17 @@ export function PaymentsPanel({ c, escrow, side, onFund, fundBlocked }: { c: Con
       <p className="muted" style={{ margin: 0 }}>The escrow account opens when both parties have signed the contract.</p></section>
   }
   const pending = escrow.fundings.filter((f) => f.status === 'REQUESTED')
+  const paid = (f: Escrow['fundings'][number]) => ({ amountMinor: f.amount.amountMinor + f.fee.amountMinor, currency: f.amount.currency })
   const seq = (mid: string) => escrow.allocations.find((x) => x.milestoneId === mid)?.sequence
   return (
     <>
       <div className="stat-row four">
         <StatCard icon="lock" tone="amber" value={formatMoney(escrow.held)} label="Held in escrow" sub="Protected until acceptance" />
-        <StatCard icon="check" tone="green" value={formatMoney(escrow.released)} label="Released to professional" sub={`After ${formatMoney(escrow.fees)} platform fees`} />
+        <StatCard icon="check" tone="green" value={formatMoney(escrow.released)} label="Released to professional" sub={escrow.feePayer === 'BUYER' ? `Plus ${formatMoney(escrow.fees)} platform fee paid by the buyer` : `After ${formatMoney(escrow.fees)} platform fees`} />
         <StatCard icon="wallet" tone="blue" value={formatMoney(escrow.unfunded)} label="Not yet funded" sub={`of ${formatMoney(escrow.total)} total`} />
-        <StatCard icon="clock" tone="violet" value={escrow.status.replace(/_/g, ' ').toLowerCase()} label="Escrow status" sub={`Platform fee ${feeText(escrow.feeBps)}`} />
+        <StatCard icon="clock" tone="violet" value={escrow.status.replace(/_/g, ' ').toLowerCase()} label="Escrow status" sub={`Platform fee ${feeText(escrow.feeBps)}, paid by the ${escrow.feePayer === 'BUYER' ? 'buyer' : 'professional'}`} />
       </div>
-      {pending.length > 0 && <div className="tip" style={{ marginBottom: 16 }}><Icon name="clock" /><span>A payment of {formatMoney(pending[0].amount)} is being processed.</span></div>}
+      {pending.length > 0 && <div className="tip" style={{ marginBottom: 16 }}><Icon name="clock" /><span>A payment of {formatMoney(paid(pending[0]))} is being processed.</span></div>}
       {side === 'buyer' && <ScreeningNotice escrow={escrow} />}
       {escrow.status === 'EXPIRED' && <div className="alert alert-warn" role="status">This engagement was never funded within the funding window, so it
         expired. No money was taken. Request a new proposal to start again.</div>}
@@ -228,7 +231,7 @@ export function PaymentsPanel({ c, escrow, side, onFund, fundBlocked }: { c: Con
         <div className="panel-head"><h2>Payments</h2></div><ErrorAlert error={paymentError} />
         <table className="data"><thead><tr><th>Date</th><th>Amount</th><th>Milestones</th><th>Status</th></tr></thead>
           <tbody>{escrow.fundings.map((f) => (
-            <tr key={f.id}><td className="small">{new Date(f.createdAt).toLocaleString()}</td><td>{formatMoney(f.amount)}</td>
+            <tr key={f.id}><td className="small">{new Date(f.createdAt).toLocaleString()}</td><td>{formatMoney(paid(f))}{f.fee.amountMinor > 0 && <div className="muted small">incl. {formatMoney(f.fee)} platform fee</div>}</td>
               <td className="small">{f.milestoneIds.map((mid) => `M${seq(mid)}`).join(', ')}</td>
               <td><span className={`badge ${f.status === 'CAPTURED' ? 'green' : f.status === 'FAILED' ? '' : 'warn'}`}>
                 {f.status === 'CAPTURED' ? 'Captured' : f.status === 'FAILED' ? `Failed: ${f.failureMessage}` : 'Processing'}</span>

@@ -2,6 +2,9 @@
  "AcceptByTokenIn": [
   "token"
  ],
+ "AcceptIn": [
+  "submissionId"
+ ],
  "ActionIn": [
   "action",
   "durationDays",
@@ -452,6 +455,7 @@
   "contractId",
   "createdAt",
   "failureMessage",
+  "feeReference",
   "id",
   "methodLabel",
   "status"
@@ -706,6 +710,7 @@
   "retentionBasis",
   "status",
   "summary",
+  "timeZone",
   "timeline",
   "viewerRole"
  ],
@@ -785,6 +790,7 @@
   "contractId",
   "currency",
   "feeBps",
+  "feePayer",
   "fees",
   "funded",
   "fundings",
@@ -858,6 +864,22 @@
   "count",
   "label",
   "value"
+ ],
+ "FeeQuoteOut": [
+  "buyerTotal",
+  "fee",
+  "payer",
+  "professionalNet",
+  "rateBps",
+  "reference",
+  "version"
+ ],
+ "FeeScheduleIn": [
+  "authority",
+  "effectiveFrom",
+  "payer",
+  "rateBps",
+  "reason"
  ],
  "FirmInvitationOut": [
   "createdAt",
@@ -1022,6 +1044,7 @@
   "capturedAt",
   "createdAt",
   "failureMessage",
+  "fee",
   "id",
   "milestoneIds",
   "status"
@@ -1132,6 +1155,7 @@
  ],
  "InvoiceOut": [
   "contractId",
+  "feeReference",
   "id",
   "issuedAt",
   "lines",
@@ -1198,6 +1222,21 @@
   "recoveryCode",
   "rememberMe",
   "totpCode"
+ ],
+ "MarketIn": [
+  "authority",
+  "buyerCountry",
+  "buyerType",
+  "currency",
+  "notice",
+  "open",
+  "operatingEntity",
+  "paymentPartner",
+  "profession",
+  "professionalCountry",
+  "reason",
+  "reviewOn",
+  "workCountry"
  ],
  "MePatch": [
   "displayName",
@@ -1288,6 +1327,7 @@
   "acceptedAt",
   "acceptedRelease",
   "amount",
+  "challengeEndsAt",
   "deliverableKeys",
   "description",
   "dueDate",
@@ -1507,7 +1547,8 @@
  ],
  "PartialOfferIn": [
   "amountMinor",
-  "reason"
+  "reason",
+  "submissionId"
  ],
  "PartialOfferOut": [
   "amount",
@@ -1609,6 +1650,8 @@
   "failureMessage",
   "fee",
   "feeBps",
+  "feePayer",
+  "feeReference",
   "gross",
   "id",
   "initiatedAt",
@@ -2074,7 +2117,8 @@
   "status",
   "successCriteria",
   "version",
-  "viewerRole"
+  "viewerRole",
+  "workCountry"
  ],
  "RequestSummaryOut": [
   "proposals",
@@ -2745,10 +2789,12 @@
   "version"
  ],
  "zoikorum__domains__contract__schemas__ReviewIn": [
+  "submissionId",
   "verdicts"
  ],
  "zoikorum__domains__contract__schemas__RevisionIn": [
-  "reason"
+  "reason",
+  "submissionId"
  ],
  "zoikorum__domains__dispute__schemas__AllocationOut": [
   "milestoneId",
@@ -2815,6 +2861,7 @@
  ],
  "zoikorum__domains__escrow__schemas__AllocationOut": [
   "amount",
+  "buyerFee",
   "fee",
   "fundedAt",
   "milestoneId",
@@ -2882,6 +2929,7 @@
   "endDate",
   "exclusions",
   "expired",
+  "feeQuote",
   "groupId",
   "id",
   "milestones",
@@ -2935,7 +2983,8 @@
   "service",
   "specialization",
   "successDefinition",
-  "successMeasures"
+  "successMeasures",
+  "workCountry"
  ],
  "zoikorum__domains__proposal__schemas__RevisionIn": [
   "changes",

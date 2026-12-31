@@ -127,7 +127,7 @@ class FraudAlertIn(BaseModel):
 # ---- Maker-checker approvals (admin/approvals.py) ---------------------------------------------------------------------
 
 ApprovalKind = Literal["GRANT_PLATFORM_ROLE", "REVOKE_PLATFORM_ROLE", "SWITCH_CHANGE", "FINANCIAL_EXCEPTION_RESOLVE",
-                       "DEAD_LETTER_REPLAY_FINANCIAL", "AUDIT_EXPORT"]
+                       "DEAD_LETTER_REPLAY_FINANCIAL", "AUDIT_EXPORT", "MARKET_CHANGE", "FEE_SCHEDULE_CHANGE"]
 ApprovalStatus = Literal["REQUESTED", "APPLIED", "FAILED", "REJECTED", "EXPIRED", "CANCELLED"]
 
 

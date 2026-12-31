@@ -36,7 +36,7 @@ async def test_tampering_is_detected_by_chain_validation(make_user, drain, sf):
     await make_user("b")
     await drain()
     async with sf() as s, s.begin():
-        await s.execute(text("SET session_replication_role = replica"))  # simulate a DBA bypassing triggers
+        await s.execute(text("SET LOCAL session_replication_role = replica"))  # simulate a DBA bypassing triggers
         await s.execute(text("UPDATE audit.audit_records SET details = '{\"forged\": true}' WHERE seq = 2"))
     async with sf() as s, s.begin():
         result = await audit.verify_chain(s)

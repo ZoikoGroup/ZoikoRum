@@ -4,9 +4,10 @@ import { ApiError } from '../api/client'
 import { firmApi, formatMoney, type Firm } from '../api/orgs'
 import {
   AVAILABILITY, CREDENTIAL_TYPES, CURRENCIES, DELIVERY_MODES, ENGAGEMENT_TYPES, EXPERIENCE_BANDS, LABEL, PRICING_MODELS,
-  RATE_UNIT_LABEL, RATE_UNITS, proApi, taxonomyApi, toMajor, toMinor,
+  RATE_UNIT_LABEL, RATE_UNITS, proApi, taxonomyApi, toMajor,
   type Availability, type Credential, type Offering, type Profile, type Readiness, type TaxonomyCategory,
 } from '../api/professional'
+import { toMinor } from '../lib/currencies'
 import { CONTRACT_STATUS, contractApi, type Contract } from '../api/contracts'
 import { paymentsApi, type Earnings } from '../api/escrow'
 import { budgetText, DECLINE_REASONS, proposalApi, requestStatus, type DeclineReason, type ProposalRequest } from '../api/proposals'
@@ -873,7 +874,7 @@ function EngagementStep({ profile, onSaved, next }: StepProps) {
     if (onSite && regionList.length === 0) { setError(new Error('Add at least one city or region where you work on-site.')); return }
     save(async () => {
       const rateBody = rate.trim()
-        ? { indicativeRate: { amountMinor: toMinor(rate), currency }, rateUnit: unit }
+        ? { indicativeRate: { amountMinor: toMinor(rate, currency), currency }, rateUnit: unit }
         : profile.indicativeRate ? { clearRate: true } : {}
       await proApi.update(profile.version, { engagementTypes: types, deliveryModes: modes, pricingModels: pricing,
         onsiteRegions: onSite ? regionList.slice(0, 20) : [], ...rateBody })

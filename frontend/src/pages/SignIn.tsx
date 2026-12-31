@@ -4,10 +4,9 @@ import { authApi } from '../api/auth'
 import { ApiError } from '../api/client'
 import { useAuth } from '../auth/AuthContext'
 import { AuthLayout, ErrorAlert, Field, PasswordInput } from '../components/ui'
-import { passkeyCancelled, passkeysSupported, signWithPasskey } from '../lib/passkeys'
+import { passkeyCancelled, passkeysSupported, passkeyUsedHere, signWithPasskey } from '../lib/passkeys'
 import { PORTAL, signInHref } from '../portal'
 import { SsoSignInOptions } from '../components/SingleSignOn'
-import { Icon } from '../components/AuthIcons'
 import { dashboardPath } from '../staffRoutes'
 import { safeNextPath } from '../auth/guards'
 
@@ -57,6 +56,7 @@ export default function SignIn({ staff = false }: { staff?: boolean }) {
 
   async function submit(e: FormEvent) {
     e.preventDefault()
+    if (!email || !password) { setError(new Error('Enter your email and password.')); return }
     setBusy(true)
     setError(null)
     try {
@@ -100,13 +100,12 @@ export default function SignIn({ staff = false }: { staff?: boolean }) {
         {!needsCode ? (
           <>
             <Field label="Work email address" id="email">
-              <span className="with-icon"><span className="ico"><Icon name="mail" /></span>
-                <input id="email" className="input" type="email" autoComplete="email" required placeholder="name@company.com"
-                  value={email} onChange={(e) => setEmail(e.target.value)} autoFocus /></span>
+              <input id="email" className="input" type="email" autoComplete="email" required placeholder="name@company.com"
+                value={email} onChange={(e) => setEmail(e.target.value)} />
             </Field>
             <Field label="Password" id="password">
-              <span className="with-icon"><span className="ico"><Icon name="lock" /></span>
-                <PasswordInput id="password" autoComplete="current-password" value={password} onChange={setPassword} /></span>
+              <PasswordInput id="password" autoComplete="current-password" value={password} onChange={setPassword}
+                placeholder="Enter your password" />
             </Field>
             <div className="row-between">
               <label className="checkbox" style={{ margin: 0, alignItems: 'center' }}>
@@ -135,7 +134,7 @@ export default function SignIn({ staff = false }: { staff?: boolean }) {
               {useRecovery ? 'Use my authenticator app instead' : 'Lost your phone? Use a recovery code'}</button>
           </>
         )}
-        <button className="btn btn-primary btn-block" disabled={busy || !email || !password || (needsCode && code.length !== (useRecovery ? 23 : 6))}>
+        <button className="btn btn-primary btn-block" disabled={busy || (needsCode && code.length !== (useRecovery ? 23 : 6))}>
           {busy ? 'Signing in…' : needsCode ? 'Verify and sign in' : 'Log In'}
         </button>
         {needsCode && (
@@ -147,7 +146,7 @@ export default function SignIn({ staff = false }: { staff?: boolean }) {
       {!needsCode && !staff && (
         <p className="auth-foot">New to Zoikorum? <Link to={joinNext ? `/join?${joinNext}` : '/join'}>Register</Link></p>
       )}
-      {!needsCode && passkeysSupported() && (
+      {!needsCode && passkeysSupported() && (staff || passkeyUsedHere()) && (
         <button type="button" className="btn btn-secondary btn-block" style={{ marginTop: 12 }} disabled={busy} onClick={withPasskey}>
           Sign in with a passkey
         </button>

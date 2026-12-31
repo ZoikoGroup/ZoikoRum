@@ -104,15 +104,24 @@ async def _apply(session: AsyncSession, event_type: str, data: dict) -> str:
         p = await session.scalar(select(Payout).where(Payout.provider_ref == ref).with_for_update()) if ref else None
         if p is None and data.get("releaseReference"):
             p = await session.scalar(select(Payout).where(Payout.release_id == uuid.UUID(data["releaseReference"])).with_for_update())
-            if p:
-                p.provider_ref = ref
         if p is None:
             return "unknown payout reference"
         if data.get("account"):
             account = await session.scalar(select(PayoutAccount).where(PayoutAccount.professional_id == p.professional_id))
             if not account or account.provider_account_ref != data["account"]:
                 raise ValidationFailed("Payout account does not match", code="PROVIDER_ACCOUNT_MISMATCH")
-        return _payout_result(session, p, event_type == "payout.paid", str(data.get("message") or "The bank returned the transfer"))
+        paid = event_type == "payout.paid"
+        if p.provider_ref != ref:
+            # A bank payout we have no reference for: either a newer attempt whose reference was lost before it was saved
+            # (take it over), or a late message about an earlier attempt (must not touch the one in progress).
+            attempt = data.get("attempt")
+            newer = attempt > p.provider_attempt if attempt else not (p.provider_ref or "").startswith("po_")
+            if not newer:
+                return "earlier payout attempt, ignored"
+            p.provider_ref, p.provider_attempt = ref, attempt or p.provider_attempt
+        elif paid and p.status == "FAILED":  # a bank can return a paid transfer, never the reverse: this message is late
+            return "payout already failed"
+        return _payout_result(session, p, paid, str(data.get("message") or "The bank returned the transfer"))
     if event_type.startswith("refund."):
         r = await session.scalar(select(Refund).where(Refund.provider_ref == ref).with_for_update()) if ref else None
         if r is None:

@@ -23,6 +23,8 @@ const StaffDuplicateIdentity = lazy(() => import('./pages/staff/DuplicateIdentit
 const StaffEngagementOversight = lazy(() => import('./pages/staff/EngagementOversight'))
 const StaffEnterpriseReadinessAdmin = lazy(() => import('./pages/staff/EnterpriseReadinessAdmin'))
 const StaffFailedDeliveries = lazy(() => import('./pages/staff/FailedDeliveries'))
+const StaffMarkets = lazy(() => import('./pages/staff/Markets'))
+const StaffPlatformFees = lazy(() => import('./pages/staff/PlatformFees'))
 const StaffFeatureControls = lazy(() => import('./pages/staff/FeatureControls'))
 const StaffFinancialExceptions = lazy(() => import('./pages/staff/FinancialExceptions'))
 const StaffIncidentCommand = lazy(() => import('./pages/staff/IncidentCommand'))
@@ -93,6 +95,9 @@ const SafetyPage = lazy(() => import('./pages/Operations').then((m) => ({ defaul
 const AIAdminPage = lazy(() => import('./pages/Operations').then((m) => ({ default: m.AIAdminPage })))
 const ReportsPage = lazy(() => import('./pages/Operations').then((m) => ({ default: m.ReportsPage })))
 
+// Development only: one-click sign-in for the demo accounts. Production builds drop the page and its route.
+const DevLogin = import.meta.env.DEV ? lazy(() => import('./pages/DevLogin')) : null
+
 const ENTERPRISE: ('ENTERPRISE_ADMIN' | 'ENTERPRISE_MEMBER')[] = ['ENTERPRISE_ADMIN', 'ENTERPRISE_MEMBER']
 const CUSTOMER: ('BUYER' | 'ENTERPRISE_ADMIN' | 'ENTERPRISE_MEMBER')[] = ['BUYER', ...ENTERPRISE]
 
@@ -108,6 +113,7 @@ export default function App() {
           <Route path="/" element={<Navigate to="/login" replace />} />
           <Route path="/legal/:page" element={<Legal />} />
           <Route path="/login" element={<GuestOnly><SignIn /></GuestOnly>} />
+          {DevLogin && <Route path="/dev-login" element={<DevLogin />} />}
           <Route path="/staff/login" element={<GuestOnly><SignIn staff key="staff" /></GuestOnly>} />
           <Route path="/join" element={<GuestOnly><Join /></GuestOnly>} />
           <Route path="/enterprise" element={<EnterpriseAccess />} />
@@ -190,6 +196,8 @@ export default function App() {
             <Route path="trust-safety" element={<RequireCapability cap="safety.read"><StaffTrustSafety /></RequireCapability>} />
             <Route path="dispute-resolution" element={<RequireCapability cap="disputes.read"><StaffDisputeResolution /></RequireCapability>} />
             <Route path="audit-evidence" element={<RequireCapability cap="audit.read"><StaffAuditEvidence /></RequireCapability>} />
+            <Route path="platform-fees" element={<RequireCapability cap="fees.read"><StaffPlatformFees /></RequireCapability>} />
+            <Route path="markets" element={<RequireCapability cap="markets.read"><StaffMarkets /></RequireCapability>} />
             <Route path="engagement-oversight" element={<RequireCapability cap="engagements.read"><StaffEngagementOversight /></RequireCapability>} />
             <Route path="contracts-milestones" element={<RequireCapability cap="contracts.read"><StaffContractsMilestones /></RequireCapability>} />
             <Route path="taxonomy-standards" element={<RequireCapability cap="taxonomy.read"><StaffTaxonomyStandards /></RequireCapability>} />

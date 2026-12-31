@@ -178,6 +178,7 @@ class DisputeOut(BaseModel):
     enterpriseEngagement: bool = False  # the buyer organisation is an enterprise: the enterprise admin path can be offered
     canDecideAsEnterpriseAdmin: bool = False
     provisionalDecision: dict | None = None  # waiting out its challenge period; becomes the decision unless appealed
+    timeZone: str | None = None  # the agreement's: deadlines end at the end of a day there; None = UTC
     nextStep: str  # plain-language "what happens next"
     createdAt: datetime
 

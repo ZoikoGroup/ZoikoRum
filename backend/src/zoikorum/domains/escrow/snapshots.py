@@ -9,7 +9,7 @@ Each snapshot is also a check, recorded with it (status OK or MISMATCH):
   was changed or removed shows up here);
 * every entry group (one money movement) still balances: debits equal credits;
 * the money the ledger says is held in escrow (ESCROW_HELD) equals the account's own held figure, read with the account
-  locked against changes.
+  locked against changes; the same for platform fees the buyer paid in advance (BUYER_FEE_HELD).
 A mismatch is logged, written to the audit trail and exported as ``zk_escrow_snapshot_mismatches`` (alerts.yml pages
 Financial Operations). Snapshots never change the ledger or the account.
 """
@@ -110,6 +110,8 @@ async def take(session: AsyncSession, account_id: uuid.UUID) -> LedgerSnapshot:
     held = now_totals.get("ESCROW_HELD", 0)
     if held != a.held_minor:
         problems.append({"check": "HELD", "ledger": held, "account": a.held_minor})
+    if (fee := now_totals.get("BUYER_FEE_HELD", 0)) != a.fee_held_minor:
+        problems.append({"check": "FEE_HELD", "ledger": fee, "account": a.fee_held_minor})
     snap = LedgerSnapshot(account_id=a.id, currency=a.currency, through_created_at=cutoff, entry_count=count, balances=full,
                           status="MISMATCH" if problems else "OK", problems=problems)
     session.add(snap)

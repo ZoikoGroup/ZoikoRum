@@ -23,14 +23,13 @@ describe('disputes', () => {
 })
 
 describe('challenge window', () => {
-  const accepted = '2026-10-01T10:00:00Z'
-  const withWindow = (days: number | null) => ({ terms: { policySettings: { challengeWindowDays: days } },
-    milestones: [{ id: 'm1', status: 'ACCEPTED', acceptedAt: accepted }] }) as unknown as Contract
+  const withWindow = (challengeEndsAt: string | null) => ({ milestones: [{ id: 'm1', status: 'ACCEPTED', challengeEndsAt }] }) as unknown as Contract
+  const end = '2026-10-08T10:00:00.000Z'
   it('gives the release date while the window is open', () => {
-    expect(releaseAfterWindow(withWindow(7), 'm1', Date.parse('2026-10-05T00:00:00Z'))?.toISOString()).toBe('2026-10-08T10:00:00.000Z')
+    expect(releaseAfterWindow(withWindow(end), 'm1', Date.parse('2026-10-05T00:00:00Z'))?.toISOString()).toBe(end)
   })
   it('is null without a window or once it has ended', () => {
     expect(releaseAfterWindow(withWindow(null), 'm1', Date.parse('2026-10-05T00:00:00Z'))).toBeNull()
-    expect(releaseAfterWindow(withWindow(7), 'm1', Date.parse('2026-10-09T00:00:00Z'))).toBeNull()
+    expect(releaseAfterWindow(withWindow(end), 'm1', Date.parse('2026-10-09T00:00:00Z'))).toBeNull()
   })
 })

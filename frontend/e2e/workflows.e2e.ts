@@ -178,7 +178,7 @@ test('an organisation sets up its first policy from a template and reviews it be
   await page.goto('/app/policies')
   await expect(page.getByRole('heading', { name: 'Set up your first policy' })).toBeVisible()
   await page.getByRole('button', { name: 'Use this template' }).nth(2).click()  // Cross-border
-  await expect(page.getByRole('heading', { name: 'Cross-border policy' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Cross-border policy', level: 2 })).toBeVisible()
   await expect(page.getByLabel('Minimum trust light')).toHaveValue('B')
   await expect(page.getByText('Professional in another country is yes')).toBeVisible()  // the template's rule, in words
   await expect(page.getByText('Before you activate')).toBeVisible()

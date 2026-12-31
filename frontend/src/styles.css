@@ -111,7 +111,8 @@ a:hover { text-decoration: underline; }
 .alert-info { background: var(--zk-bg); border-color: #cfe0f0; color: var(--zk-navy); }
 .alert-success { background: var(--zk-ok-bg); border-color: #abefc6; color: #05603a; }
 .alert-warn { background: var(--zk-warn-bg); border-color: #fedf89; color: var(--zk-warn); }
-.alert .ref { display: block; font-size: 11.5px; opacity: 0.75; margin-top: 4px; }
+.alert .ref { display: block; font-size: 11.5px; margin-top: 4px; }
+.alert a.ref { color: inherit; text-decoration: underline; }
 
 /* ---- Auth layout ---- */
 .auth-wrap {
@@ -350,7 +351,7 @@ textarea.input { height: auto; min-height: 96px; padding: 10px 12px; line-height
   background: transparent; color: var(--zk-navy); cursor: pointer; }
 .icon-btn:hover { background: var(--zk-bg); }
 .menu-btn { display: none; }
-.dot-count { position: absolute; top: 4px; right: 4px; background: #f04438; color: #fff; border-radius: 999px; font-size: 10px;
+.dot-count { position: absolute; top: 4px; right: 4px; background: #d92d20; color: #fff; border-radius: 999px; font-size: 10px;
   font-weight: 700; padding: 0 5px; line-height: 16px; }
 .user-menu-pop { position: relative; }
 .user-menu-pop summary { list-style: none; display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 4px 6px; border-radius: 10px; }
@@ -414,6 +415,7 @@ textarea.input { height: auto; min-height: 96px; padding: 10px 12px; line-height
 .portal-head h1 { margin: 2px 0 6px; }
 .portal-head > .row { align-items: center; }
 .eyebrow { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--zk-green-dark); }
+.eyebrow a { color: inherit; }
 .stat-row { display: grid; gap: 16px; margin-bottom: 20px; }
 .stat-row.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .stat-row.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -1445,4 +1447,12 @@ pre.agreement { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular
   .assistant-composer { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
   .assistant-composer input { font-size: 16px; }
   .assistant-footer { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+}
+
+/* Phones and 400% zoom: the search moves to its own line, so the language, notifications and account menus stay on screen. */
+@media (max-width: 600px) {
+  .topbar { flex-wrap: wrap; gap: 8px 6px; }
+  .topbar .top-search { order: 1; width: 100%; }
+  .topbar > select { max-width: 84px; }
+  .bell-menu { position: fixed; left: 10px; right: 10px; top: 58px; width: auto; }
 }

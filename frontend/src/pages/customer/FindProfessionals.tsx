@@ -18,6 +18,7 @@ import { useSavedIds } from '../SavedPage'
 import { savedApi } from '../../api/saved'
 import { SearchBox } from '../../components/SearchBox'
 import { ProcurementFilters } from '../BrowseProfessionals'
+import { fromMinor, toMinor } from '../../lib/currencies'
 import { lightColor, lightName } from '../../lib/trustLight'
 
 const INDUSTRIES = ['Professional Services', 'Financial Services', 'Technology', 'Healthcare', 'Manufacturing', 'Retail & Consumer',
@@ -286,8 +287,8 @@ export default function FindProfessionals() {
             <label className="filter-label" htmlFor="f-budget">Starting price up to</label>
             <span className="row" style={{ flexWrap: 'nowrap' }}>
               <input id="f-budget" className="input" type="number" min={0} placeholder="Any"
-                defaultValue={params.get('budgetMaxMinor') ? Number(params.get('budgetMaxMinor')) / 100 : ''} key={params.get('budgetMaxMinor') ?? ''}
-                onBlur={(e) => set('budgetMaxMinor', e.target.value ? String(Math.round(Number(e.target.value) * 100)) : null)} />
+                defaultValue={params.get('budgetMaxMinor') ? fromMinor(Number(params.get('budgetMaxMinor')), params.get('budgetCurrency') ?? 'USD') : ''} key={params.get('budgetMaxMinor') ?? ''}
+                onBlur={(e) => set('budgetMaxMinor', e.target.value ? String(toMinor(e.target.value, params.get('budgetCurrency') ?? 'USD')) : null)} />
               <select className="input" aria-label="Budget currency" value={params.get('budgetCurrency') ?? 'USD'} onChange={(e) => set('budgetCurrency', e.target.value)}>
                 {['USD', 'EUR', 'GBP', 'INR'].map((c) => <option key={c}>{c}</option>)}</select>
             </span>

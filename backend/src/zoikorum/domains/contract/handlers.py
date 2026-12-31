@@ -127,3 +127,8 @@ async def on_check_expired(session: AsyncSession, event: EventEnvelope) -> None:
 @subscribe(E.VERIFICATION_REVOKED, consumer="contract.tell_buyers_check_revoked")
 async def on_check_revoked(session: AsyncSession, event: EventEnvelope) -> None:
     await service.professional_check_lapsed(session, event.payload, expired=False)
+
+
+@subscribe(E.PROFILE_UPDATED, consumer="contract.tell_buyers_left_firm")
+async def on_professional_firm_changed(session: AsyncSession, event: EventEnvelope) -> None:
+    await service.professional_left_firm(session, event.payload)

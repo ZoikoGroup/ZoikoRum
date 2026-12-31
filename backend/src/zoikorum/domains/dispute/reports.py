@@ -21,6 +21,7 @@ from zoikorum.domains.dispute.models import DisputeCase, ReportSubscription
 from zoikorum.domains.professional import facade as professional_facade
 from zoikorum.shared import clock
 from zoikorum.shared.auth import Actor, OrgRole
+from zoikorum.shared.currencies import major, money_text
 from zoikorum.shared.errors import Forbidden, NotFound, ValidationFailed
 from zoikorum.shared.event_catalog import E
 from zoikorum.shared.events import record_audit, record_event
@@ -127,7 +128,7 @@ async def export_csv(session: AsyncSession, actor: Actor, org_id: uuid.UUID, sin
     for r in rows:
         decision = r.decision or {}
         w.writerow([r.reference, r.contract_reference, names[r.professional_id], r.category, r.status, r.currency,
-                    f"{r.disputed_minor / 100:.2f}", r.created_at.isoformat(), r.decided_at.isoformat() if r.decided_at else "",
+                    str(major(r.disputed_minor, r.currency)), r.created_at.isoformat(), r.decided_at.isoformat() if r.decided_at else "",
                     f"{(r.decided_at - r.created_at).total_seconds() / 86400:.1f}" if r.decided_at else "",
                     decision.get("outcome", ""), decision.get("decisionPath", "")])
     record_audit(session, "dispute.report.exported", object_type="Organization", object_id=org_id, tenant_id=org_id,
@@ -156,7 +157,7 @@ async def report_due(session: AsyncSession, payload: dict) -> None:
         if r.status in (*OPEN, "DECIDED"):
             frozen[r.currency] = frozen.get(r.currency, 0) + r.disputed_minor
     url = f"{EXPORT_PATH}?orgId={sub.organization_id}&from={since.isoformat()}&to={until.isoformat()}"
-    money = ", ".join(f"{c} {v / 100:,.2f}" for c, v in sorted(frozen.items())) or "none"
+    money = ", ".join(money_text(v, c) for c, v in sorted(frozen.items())) or "none"
     record_event(session, E.DISPUTE_REPORT_READY, aggregate_type="DisputeReportSubscription", aggregate_id=sub.id,
                  payload={"recipientIdentityIds": [str(sub.identity_id)], "frequency": sub.frequency, "periodFrom": since.isoformat(),
                           "periodTo": until.isoformat(), "reportUrl": url, "opened": opened, "decided": decided, "open": still_open,

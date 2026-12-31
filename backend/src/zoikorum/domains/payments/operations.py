@@ -93,8 +93,10 @@ async def retry(session: AsyncSession, actor: Actor, kind: str, item_id: uuid.UU
         r = await session.get(Refund, item_id, with_for_update=True)
         if r is None or r.status != "FAILED":
             raise NotFound("No failed refund with that id")
-        intent = await session.get(PaymentIntent, r.payment_intent_id) if r.payment_intent_id else None
+        intent = await session.get(PaymentIntent, r.payment_intent_id, with_for_update=True) if r.payment_intent_id else None
         try:
+            if blocked := await service.refund_block(session, intent, r):
+                raise Conflict(blocked, code="REFUND_ALREADY_RETURNED")
             result = await asyncio.to_thread(get_provider().refund, intent.provider_ref if intent else None, r.amount_minor,
                                              r.currency, idempotency_key=f"{r.escrow_refund_id}:ops:{clock.now().isoformat()}")
         except DomainError as exc:

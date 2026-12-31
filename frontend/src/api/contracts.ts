@@ -25,6 +25,7 @@ export interface ContractMilestone {
   acceptanceDueAt: string | null
   reviewOverdue: boolean
   acceptedAt: string | null
+  challengeEndsAt: string | null  // accepted work is paid out after this moment
   revisionCount: number
   lastRevisionReason: string | null
   submissions: Submission[]
@@ -97,6 +98,7 @@ export interface ContractTerms {
   scopeChanges?: { kind: string; target: string | null; proposed: string; reason: string | null }[]  // agreed suggestions
   /** Deadlines pinned when the contract was made; challengeWindowDays: days after acceptance before payment is released. */
   policySettings?: { challengeWindowDays?: number | null }
+  timeZone?: string  // time limits end at the end of a day here; without it they are shown in UTC
 }
 
 export interface ChangeOrder {
@@ -248,12 +250,14 @@ export const contractApi = {
   /** Sends the draft to the buyer; `confirmed` is the professional's declaration. */
   sendDraft: (milestoneId: string, lateReason?: string) =>
     api<Contract>(`/v1/milestones/${milestoneId}/submit`, { method: 'POST', body: { confirmed: true, ...(lateReason ? { lateReason } : {}) } }),
-  /** Buyer: a verdict per deliverable. All met accepts the milestone; anything else sends it back with the comments. */
-  review: (milestoneId: string, verdicts: { deliverableKey: string; verdict: Verdict; comment?: string }[]) =>
-    api<Contract>(`/v1/milestones/${milestoneId}/review`, { method: 'POST', body: { verdicts }, headers: idem() }),
-  accept: (milestoneId: string) => api<Contract>(`/v1/milestones/${milestoneId}/accept`, { method: 'POST', headers: idem() }),
-  offerPartial: (milestoneId: string, amountMinor: number, reason: string) =>
-    api<Contract>(`/v1/milestones/${milestoneId}/partial-acceptance`, { method: 'POST', body: { amountMinor, reason } }),
+  /** Buyer: a verdict per deliverable. All met accepts the milestone; anything else sends it back with the comments.
+      `submissionId` is the delivery on screen: the server refuses the decision if a newer one was sent. */
+  review: (milestoneId: string, submissionId: string | undefined, verdicts: { deliverableKey: string; verdict: Verdict; comment?: string }[]) =>
+    api<Contract>(`/v1/milestones/${milestoneId}/review`, { method: 'POST', body: { submissionId, verdicts }, headers: idem() }),
+  accept: (milestoneId: string, submissionId: string | undefined) =>
+    api<Contract>(`/v1/milestones/${milestoneId}/accept`, { method: 'POST', body: { submissionId }, headers: idem() }),
+  offerPartial: (milestoneId: string, submissionId: string, amountMinor: number, reason: string) =>
+    api<Contract>(`/v1/milestones/${milestoneId}/partial-acceptance`, { method: 'POST', body: { submissionId, amountMinor, reason } }),
   answerPartial: (milestoneId: string, agree: boolean) =>
     api<Contract>(`/v1/milestones/${milestoneId}/partial-acceptance/${agree ? 'agree' : 'decline'}`, { method: 'POST', headers: idem() }),
   cancelRemainingCycles: (id: string, reason: string) =>
@@ -269,8 +273,8 @@ export const contractApi = {
   answerTermination: (id: string, agree: boolean, note?: string) =>
     api<Contract>(`${C}/${id}/termination/decision`, { method: 'POST', body: { agree, note: note || null }, headers: idem() }),
   withdrawTermination: (id: string) => api<Contract>(`${C}/${id}/termination/withdraw`, { method: 'POST' }),
-  requestRevision: (milestoneId: string, reason: string) =>
-    api<Contract>(`/v1/milestones/${milestoneId}/request-revision`, { method: 'POST', body: { reason } }),
+  requestRevision: (milestoneId: string, submissionId: string | undefined, reason: string) =>
+    api<Contract>(`/v1/milestones/${milestoneId}/request-revision`, { method: 'POST', body: { submissionId, reason } }),
 }
 
 export const CONTRACT_STATUS: Record<ContractStatus, { label: string; tone: '' | 'green' | 'warn' }> = {

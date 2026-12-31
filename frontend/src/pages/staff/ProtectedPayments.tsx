@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { adminConsoleApi, type AdminEscrowRow, type AdminEscrowSummary } from '../../api/adminConsole'
 import { ALLOCATION_STATE, escrowApi, type Escrow } from '../../api/escrow'
 import { formatMoney } from '../../api/orgs'
+import { fromMinor } from '../../lib/currencies'
 import type { IconName, Tone } from '../../components/dashboard'
 import { AdminHeader, AdminKpi, Callout, Checklist, CountTabs, DetailPanel, Donut, Facts, FilterBar, FilterSelect, KpiStrip, ListDetail,
   MetricList, Panel, PanelRow, StatusPill, TableFoot, money, shortDate, shortDateTime, type CheckState, pickRow } from '../../components/admin'
@@ -70,7 +71,7 @@ export default function ProtectedPayments() {
       {buckets.length > 0 && <PanelRow cols={2}>
         <Panel title="Funds by disposition" meta={`${money(total, cur)} · ${records} records · mutually exclusive states`}>
           <Donut center={money(total, cur)} caption={`${cur}, whole units`}
-            segments={buckets.map((b) => ({ label: statusLabel(b.status), value: Math.round(b.amountMinor / 100), color: META[b.status]?.color }))} />
+            segments={buckets.map((b) => ({ label: statusLabel(b.status), value: Math.round(fromMinor(b.amountMinor, cur)), color: META[b.status]?.color }))} />
         </Panel>
         <Panel title="Records by state" meta={cur}>
           <MetricList rows={buckets.map((b) => ({ label: statusLabel(b.status), value: `${b.count} · ${money(b.amountMinor, cur)}`,

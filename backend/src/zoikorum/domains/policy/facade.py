@@ -59,7 +59,11 @@ class Attr:
     ENGAGEMENT_CURRENCY = "engagement.currency"
     ENGAGEMENT_TYPE = "engagement.type"  # ADVISORY|PROJECT|RETAINER|FRACTIONAL
     ENGAGEMENT_CATEGORY = "engagement.category"  # taxonomy category slug
+    MARKET_SPECIALIZATION = "market.specialization"  # signing and funding: what the request was about
+    MARKET_DELIVERY = "market.delivery"  # REMOTE | ONSITE | HYBRID
+    MARKET_WORK_COUNTRY = "market.workCountry"  # where on-site work is done, when the request says
     ENGAGEMENT_SPECIALIZATION = "engagement.specialization"
+    PRO_COUNTRY = "professional.country"
     ENGAGEMENT_CROSS_BORDER = "engagement.crossBorder"  # bool
     ENGAGEMENT_REGULATED = "engagement.regulated"  # bool (taxonomy flag)
     PRO_ID = "professional.id"

@@ -10,6 +10,7 @@ import { policyApi, type CurrencyAmount, type PolicyDashboard, type PolicySetup,
 import { ActionList, greeting, Icon, type Action } from '../components/dashboard'
 import { EmptyTable, PortalHeader, StatCard } from '../components/portal'
 import { AuditExportButtons } from '../components/AuditExport'
+import { toMajor, toMinor } from '../lib/currencies'
 import { saveBlob } from '../lib/exports'
 import { keepText, textError } from '../lib/validation'
 import { useAuth } from '../auth/AuthContext'
@@ -80,8 +81,6 @@ function SpendLimitInput({ id, amount, currency, onAmount, onCurrency }: {
   )
 }
 
-const toMinor = (amount: string) => Math.round(parseFloat(amount) * 100)
-
 export function EnterpriseTeamPage() {
   const { org, loading, error: orgError, isAdmin } = useEnterpriseOrg()
   const [members, setMembers] = useState<OrgMember[]>([])
@@ -116,7 +115,7 @@ export function EnterpriseTeamPage() {
     run(async () => {
       const inv = await orgApi.invite(org!.id, {
         email: email.trim(), roles,
-        spendLimit: amount ? { amountMinor: toMinor(amount), currency } : null,
+        spendLimit: amount ? { amountMinor: toMinor(amount, currency), currency } : null,
       })
       setNotice({ text: `Invitation sent to ${inv.email}. It expires in 7 days.`, link: inv.devInviteUrl })
       setEmail('')
@@ -241,7 +240,7 @@ function EditMemberModal({ orgId, member, onClose, onSaved, run, setError }: {
 }) {
   const dialog = useDialog(onClose)
   const [roles, setRoles] = useState<OrgRole[]>(member.roles)
-  const [amount, setAmount] = useState(member.spendLimit ? String(member.spendLimit.amountMinor / 100) : '')
+  const [amount, setAmount] = useState(member.spendLimit ? toMajor(member.spendLimit.amountMinor, member.spendLimit.currency) : '')
   const [currency, setCurrency] = useState(member.spendLimit?.currency ?? 'USD')
 
   function save(e: FormEvent) {
@@ -249,7 +248,7 @@ function EditMemberModal({ orgId, member, onClose, onSaved, run, setError }: {
     setError(null)
     run(async () => {
       await orgApi.updateMember(orgId, member.identityId, amount
-        ? { roles, spendLimit: { amountMinor: toMinor(amount), currency } }
+        ? { roles, spendLimit: { amountMinor: toMinor(amount, currency), currency } }
         : { roles, clearSpendLimit: true })
       await onSaved(member.displayName)
     })
@@ -325,7 +324,7 @@ export function EnterpriseStructurePage() {
     try {
       await orgApi.createCostCenter(org!.id, {
         name: cc.name.trim(), code: cc.code.trim(), businessUnitId: cc.unit || null,
-        quarterlyBudget: cc.amount ? { amountMinor: toMinor(cc.amount), currency: cc.currency } : null,
+        quarterlyBudget: cc.amount ? { amountMinor: toMinor(cc.amount, cc.currency), currency: cc.currency } : null,
       })
       setCc({ name: '', code: '', unit: '', amount: '', currency: cc.currency })
       await load()
@@ -479,7 +478,7 @@ export function ProcurementSetupWizard({ org, onClose, onChanged }: { org: Organ
     e.preventDefault()
     save(async () => {
       await orgApi.createCostCenter(org.id, { name: cc.name.trim(), code: cc.code.trim(),
-        quarterlyBudget: cc.amount ? { amountMinor: toMinor(cc.amount), currency: cc.currency } : null })
+        quarterlyBudget: cc.amount ? { amountMinor: toMinor(cc.amount, cc.currency), currency: cc.currency } : null })
       setCc({ name: '', code: '', amount: '', currency: cc.currency })
     }, 'Cost centre added.', false)
   }

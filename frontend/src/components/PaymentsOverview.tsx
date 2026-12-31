@@ -48,7 +48,7 @@ export function PaymentsOverview({ organizationId, hostedCheckout, onFunded }: {
       {data.releaseTimeline.length === 0 ? <p className="muted small">Nothing is held right now.</p> : (
         <table className="data"><thead><tr><th>Due</th><th>Engagement</th><th>Milestone</th><th>Vendor</th><th>Held</th></tr></thead>
           <tbody>{data.releaseTimeline.map((r, i) => <tr key={i}>
-            <td className="small">{r.dueDate ? new Date(r.dueDate).toLocaleDateString() : 'No date'}</td>
+            <td className="small">{r.dueDate ? new Date(`${r.dueDate}T00:00:00`).toLocaleDateString() : 'No date'}</td>
             <td className="small"><Link to={`/app/engagements/${r.contractId}`}>{r.reference}</Link></td>
             <td className="small">{r.milestone}</td><td className="small">{r.vendor}</td><td>{money(r.amountMinor, r.currency)}</td></tr>)}</tbody></table>)}
       <p className="muted small">Held money is released only when you accept the milestone; the date is the milestone's due date.</p>
@@ -61,7 +61,7 @@ export function PaymentsOverview({ organizationId, hostedCheckout, onFunded }: {
               onChange={(e) => setPicked(e.target.checked ? [...picked, m.milestoneId] : picked.filter((x) => x !== m.milestoneId))} /></td>
             <td className="small"><Link to={`/app/engagements/${m.contractId}`}>{m.reference}</Link></td><td className="small">{m.milestone}</td>
             <td className="small">{m.vendor}</td><td>{money(m.amountMinor, m.currency)}</td>
-            <td className="small">{m.dueDate ? new Date(m.dueDate).toLocaleDateString() : '—'}</td></tr>)}</tbody></table>
+            <td className="small">{m.dueDate ? new Date(`${m.dueDate}T00:00:00`).toLocaleDateString() : '—'}</td></tr>)}</tbody></table>
         {hostedCheckout ? <p className="muted small">Bulk funding needs a saved payment method. With card checkout, fund each engagement from its page.</p> : (
           <div className="row" style={{ marginTop: 8 }}>
             <select className="input" aria-label="Payment method" value={token} onChange={(e) => setToken(e.target.value)}>

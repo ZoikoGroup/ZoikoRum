@@ -109,6 +109,37 @@ async def test_buyer_reviews_each_deliverable_and_the_revision_starts_from_the_l
     assert audited == 2
 
 
+async def test_a_decision_on_an_older_delivery_is_refused(client, make_user, drain, sf):
+    """The buyer's screen still shows delivery 1 after a colleague sent it back and delivery 2 arrived: nothing is decided."""
+    pro_user, buyer, c, m1 = await _funded(client, make_user, drain, sf)
+    url = f"/v1/milestones/{m1['id']}"
+
+    async def deliver(name: str) -> str:
+        r = await client.post(f"{url}/submit", headers=pro_user.h, json={"note": name, "files": [upload(f"{name}.pdf", name.encode())]})
+        assert r.status_code == 200, r.text
+        return r.json()["milestones"][0]["submissions"][0]["id"]
+
+    first = await deliver("v1")
+    r = await client.post(f"{url}/request-revision", headers=buyer.h, json={"submissionId": first, "reason": "Add the appendix"})
+    assert r.status_code == 200, r.text
+    second = await deliver("v2")
+    assert second != first
+
+    met = [{"deliverableKey": "master", "verdict": "MET"}]
+    for path, body in (("accept", {}), ("review", {"verdicts": met}), ("request-revision", {"reason": "Add the appendix"}),
+                       ("partial-acceptance", {"amountMinor": 100, "reason": "Only part of the work is done"})):
+        r = await client.post(f"{url}/{path}", headers=buyer.idem(), json={"submissionId": first, **body})
+        assert r.status_code == 409 and r.json()["code"] == "SUBMISSION_CHANGED", (path, r.text)
+    await drain()
+    m = (await client.get(f"{C}/{c['id']}", headers=buyer.h)).json()["milestones"][0]
+    assert m["status"] == "SUBMITTED" and m["partialOffer"] is None and m["revisionCount"] == 1
+    async with sf() as s:
+        assert await s.scalar(text("SELECT count(*) FROM escrow.releases")) == 0  # no money moved
+
+    r = await client.post(f"{url}/accept", headers=buyer.idem(), json={"submissionId": second})
+    assert r.status_code == 200 and r.json()["milestones"][0]["status"] == "ACCEPTED", r.text
+
+
 async def test_links_are_recognised_and_checked_without_being_opened(client, make_user, drain, sf):
     pro_user, buyer, c, m1 = await _funded(client, make_user, drain, sf)
     url = f"{_draft(m1['id'])}/items/master/evidence"

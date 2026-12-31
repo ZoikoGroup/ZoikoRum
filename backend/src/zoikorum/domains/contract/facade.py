@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zoikorum.domains.contract.models import Contract, Milestone
+from zoikorum.shared import deadlines
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class ContractSummary:
     milestones: tuple[MilestoneSummary, ...]
     reference: str = ""  # human reference, e.g. ZK-ENG-1A2B3C4D
     buyer_legal_entity: dict | None = None  # snapshot at acceptance: legalName, registrationNumber, country, ...
+    time_zone: str | None = None  # the zone its deadlines are counted in (shared/deadlines.py)
 
 
 def _milestone(m: Milestone) -> MilestoneSummary:
@@ -55,7 +57,7 @@ async def _summary(session: AsyncSession, c: Contract | None) -> ContractSummary
     ms = (await session.scalars(select(Milestone).where(Milestone.contract_id == c.id).order_by(Milestone.sequence))).all()
     return ContractSummary(c.id, c.proposal_id, c.request_id, c.organization_id, c.buyer_identity_id, c.professional_id, c.status,
                            c.currency, c.total_minor, c.terms_hash, c.contract_version, c.policy_version_id, tuple(_milestone(m) for m in ms),
-                           c.reference, (c.parties or {}).get("buyer", {}).get("legalEntity"))
+                           c.reference, (c.parties or {}).get("buyer", {}).get("legalEntity"), c.terms.get("timeZone"))
 
 
 async def get_contract(session: AsyncSession, contract_id: uuid.UUID) -> ContractSummary | None:
@@ -85,6 +87,12 @@ async def policy_controls(session: AsyncSession, contract_id: uuid.UUID) -> dict
     return dict(contract.terms.get("policySettings", {})) if contract else {}
 
 
+async def fee_terms(session: AsyncSession, contract_id: uuid.UUID) -> dict | None:
+    """The platform fee both parties signed: who pays, rate and schedule version. None for agreements made without a schedule."""
+    c = await session.get(Contract, contract_id)
+    return c.terms.get("fee") if c else None
+
+
 async def assistance_terms(session: AsyncSession, contract_id: uuid.UUID) -> dict | None:
     c = await session.get(Contract, contract_id)
     return {"reference": c.reference, "terms": c.terms, "documentHash": c.terms_hash, "version": c.contract_version} if c else None
@@ -106,9 +114,9 @@ async def delivery_stats(session: AsyncSession, professional_id: uuid.UUID) -> d
     completed = len(completed_dates)
     weighted_completed = sum(0.5 ** (max(0, (clock.now() - d).total_seconds()) / 86400 / get_settings().trust_completion_half_life_days) for d in completed_dates if d)
     engagements = await session.scalar(select(func.count()).select_from(Contract).where(Contract.professional_id == professional_id, Contract.activated_at.is_not(None))) or 0
-    rows = (await session.execute(select(Milestone.submitted_at, Milestone.due_date).join(Contract, Contract.id == Milestone.contract_id).where(
+    rows = (await session.execute(select(Milestone.submitted_at, Milestone.due_date, Contract.terms["timeZone"].astext).join(Contract, Contract.id == Milestone.contract_id).where(
         Contract.professional_id == professional_id, Milestone.status == "ACCEPTED", Milestone.due_date.is_not(None)))).all()
-    on_time = sum(1 for submitted, due in rows if submitted is not None and submitted.date() <= due)
+    on_time = sum(1 for submitted, due, zone in rows if submitted is not None and deadlines.local_date(submitted, zone) <= due)
     return {"completed": completed, "weightedCompleted": weighted_completed, "engagements": engagements, "milestonesWithDueDate": len(rows), "onTime": on_time}
 
 
@@ -212,7 +220,7 @@ async def upcoming_dates(session: AsyncSession, org_ids: list[uuid.UUID], profes
     for c in (await session.scalars(select(Contract).where(or_(*who), Contract.status == "PENDING_SIGNATURE"))).all():
         side = "professional" if professional_id and c.professional_id == professional_id else "buyer"
         path = f"/app/professional/engagements/{c.id}" if side == "professional" else f"/app/engagements/{c.id}"
-        out.append({"uid": f"sign-{c.id}-{c.contract_version}", "date": c.signature_deadline.date(), "title": f"Sign by: {c.reference}",
+        out.append({"uid": f"sign-{c.id}-{c.contract_version}", "date": deadlines.local_date(c.signature_deadline, c.terms.get("timeZone")), "title": f"Sign by: {c.reference}",
                     "detail": "The contract must be signed by both parties by this date.", "path": path})
     return sorted(out, key=lambda x: x["date"])
 

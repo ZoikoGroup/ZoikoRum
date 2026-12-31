@@ -52,11 +52,17 @@ class VerdictIn(BaseModel):
     comment: str = Field(default="", max_length=1000)
 
 
+class AcceptIn(BaseModel):
+    submissionId: uuid.UUID | None = None  # the delivery the buyer was looking at; refused if a newer one was sent
+
+
 class ReviewIn(BaseModel):
+    submissionId: uuid.UUID | None = None  # the delivery the buyer was looking at; refused if a newer one was sent
     verdicts: list[VerdictIn] = Field(min_length=1, max_length=50)
 
 
 class PartialOfferIn(BaseModel):
+    submissionId: uuid.UUID | None = None  # the delivery the buyer was looking at; refused if a newer one was sent
     amountMinor: int = Field(gt=0)  # to release; the rest of the milestone is refunded to the buyer
     reason: str = Field(min_length=10, max_length=1000)  # against the acceptance criteria
 
@@ -69,6 +75,7 @@ class PartialOfferOut(BaseModel):
 
 
 class RevisionIn(BaseModel):
+    submissionId: uuid.UUID | None = None  # the delivery the buyer was looking at; refused if a newer one was sent
     reason: str = Field(min_length=5, max_length=1000)
 
 
@@ -238,6 +245,7 @@ class MilestoneOut(BaseModel):
     acceptanceDueAt: datetime | None
     reviewOverdue: bool = False  # submitted work not reviewed within the window
     acceptedAt: datetime | None
+    challengeEndsAt: datetime | None = None  # accepted work: until then the buyer may still raise a problem and it is not paid
     revisionCount: int
     lastRevisionReason: str | None
     submissions: list[SubmissionOut]

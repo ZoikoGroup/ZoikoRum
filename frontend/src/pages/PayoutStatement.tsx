@@ -98,7 +98,8 @@ export default function PayoutStatementPage() {
 
       <div className="kpi-row payout-kpis">
         <Kpi icon="lock" tone="blue" label="Gross amount" value={money(s.gross)} note="Released from escrow" />
-        <Kpi icon="wallet" tone="violet" label={`Platform fee (${feePercent(s.feeBps)})`} value={`−${money(s.fee)}`} note="Zoikorum fee" />
+        <Kpi icon="wallet" tone="violet" label={s.feePayer === 'BUYER' ? 'Platform fee' : `Platform fee (${feePercent(s.feeBps)})`} value={s.feePayer === 'BUYER' ? money(s.fee) : `−${money(s.fee)}`}
+          note={s.feePayer === 'BUYER' ? 'Paid by the client' : 'Zoikorum fee'} />
         <Kpi icon="check" tone="green" label="Paid to you" value={<span className="payout-net">{money(s.net)}</span>} note={s.net.currency} />
         <Kpi icon="clock" tone="amber" label={paidOn ? 'Payment date' : 'Expected arrival'}
           value={formatDay(paidOn ?? s.expectedAt)} note={paidOn ? 'Arrived in your bank' : s.expectedAt ? 'Estimated' : 'Not sent yet'} />
@@ -115,6 +116,7 @@ export default function PayoutStatementPage() {
             <dt>Work period</dt><dd>{workPeriod(e.workStart, e.workEnd)}</dd>
             <dt>Accepted</dt><dd>{formatDay(e.acceptedAt)}</dd>
             <dt>Client invoice</dt><dd className="mono">{e.clientInvoiceNumber ?? '—'}</dd>
+            {s.feeReference && <><dt>Fee reference</dt><dd className="mono">{s.feeReference}</dd></>}
           </dl>
         </Panel>
 
@@ -141,7 +143,7 @@ export default function PayoutStatementPage() {
         <Panel title="Amount breakdown">
           <table className="payout-breakdown"><tbody>
             <tr><th scope="row">Gross amount (released from escrow)</th><td>{money(s.gross)}</td></tr>
-            <tr><th scope="row">Platform fee ({feePercent(s.feeBps)})</th><td>−{money(s.fee)}</td></tr>
+            <tr><th scope="row">Platform fee ({s.feePayer === 'BUYER' ? 'paid by the client' : feePercent(s.feeBps)})</th><td>{s.feePayer === 'BUYER' ? '' : '−'}{money(s.fee)}</td></tr>
             <tr className="total"><th scope="row">Total paid to you</th><td>{money(s.net)}</td></tr>
           </tbody></table>
           <p className="muted small" style={{ marginBottom: 0 }}>All amounts in {s.net.currency}.</p>

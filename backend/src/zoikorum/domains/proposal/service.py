@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,18 +21,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from zoikorum.config import get_settings
 from zoikorum.domains.admin import facade as admin_facade
 from zoikorum.domains.buyer import facade as buyer_facade
+from zoikorum.domains.escrow import facade as escrow_facade
 from zoikorum.domains.identity import facade as identity_facade
 from zoikorum.domains.policy import facade as policy_facade
 from zoikorum.domains.professional import facade as professional_facade
 from zoikorum.domains.proposal.models import Proposal, ProposalRequest
 from zoikorum.domains.proposal.schemas import (
+    FeeQuoteOut,
     Budget, CancelIn, DeclineIn, Delta, ProfessionalBrief, ProposalAttachmentsIn, ProposalBrief, ProposalIn, ProposalOut,
     ProposalReadinessOut, RejectIn, RequestIn, RequestOut, RequestSummaryOut, RevisionIn, ScopeChangeIn, ScopeDecisionIn,
     SuccessCriteria,
 )
 from zoikorum.domains.trust import facade as trust_facade
-from zoikorum.shared import clock, fx
+from zoikorum.shared import clock, deadlines, fx
 from zoikorum.shared.auth import Actor, OrgRole
+from zoikorum.shared.currencies import major, minor_digits, money_text
 from zoikorum.shared.errors import Conflict, Forbidden, NotFound, PolicyBlocked, ValidationFailed
 from zoikorum.shared.event_catalog import E
 from zoikorum.shared.events import record_audit, record_event
@@ -82,7 +85,8 @@ def _today() -> date:
 
 
 def _money(minor: int, currency: str) -> str:
-    return f"{currency} {minor / 100:,.0f}" if minor % 100 == 0 else f"{currency} {minor / 100:,.2f}"
+    whole = minor % 10 ** minor_digits(currency) == 0
+    return f"{currency} {major(minor, currency):,.0f}" if whole else money_text(minor, currency)
 
 
 def respond_by(r: ProposalRequest):
@@ -237,8 +241,18 @@ def _total(p: Proposal) -> MoneyDTO:
     return MoneyDTO(amountMinor=p.total_minor, currency=p.currency)
 
 
-def _expired(p: Proposal) -> bool:
-    return p.status == "EXPIRED" or (p.status in LIVE_PROPOSAL and p.valid_until is not None and p.valid_until < _today())
+async def _org_zone(session: AsyncSession, org_id: uuid.UUID) -> str | None:
+    """The buyer's time zone: a proposal is valid until the end of its last day there (shared/deadlines.py)."""
+    org = await buyer_facade.get_organization(session, org_id)
+    return deadlines.known_zone(org.time_zone) if org else None
+
+
+def _past_validity(p: Proposal, zone: str | None) -> bool:
+    return p.valid_until is not None and p.valid_until < deadlines.local_date(clock.now(), zone)
+
+
+def _expired(p: Proposal, zone: str | None) -> bool:
+    return p.status == "EXPIRED" or (p.status in LIVE_PROPOSAL and _past_validity(p, zone))
 
 
 async def _briefs(session: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, ProfessionalBrief]:
@@ -266,6 +280,7 @@ async def _requests_out(session: AsyncSession, actor: Actor, rows: list[Proposal
         select(ProposalRequest.group_id, func.count()).where(ProposalRequest.group_id.in_({r.group_id for r in rows}))
         .group_by(ProposalRequest.group_id))).all())
     my_pro = await _my_professional_id(session, actor)
+    zones = {oid: deadlines.known_zone(o.time_zone) for oid, o in orgs.items() if o}
     out = []
     for r in rows:
         role = viewer or ("PROFESSIONAL" if r.professional_id == my_pro and r.buyer_identity_id != actor.identity_id else "BUYER")
@@ -281,12 +296,12 @@ async def _requests_out(session: AsyncSession, actor: Actor, rows: list[Proposal
             professional=briefs[r.professional_id], offeringId=r.offering_id, service=r.service, specialization=r.specialization,
             engagementType=r.engagement_type, businessContext=r.business_context, detailsHidden=hidden,
             objective=None if hidden else r.objective, details=None if hidden else r.details,
-            location=None if hidden else r.location, attachments=[] if hidden else [file_out(a) for a in r.attachments],
+            location=None if hidden else r.location, workCountry=None if hidden else r.work_country, attachments=[] if hidden else [file_out(a) for a in r.attachments],
             desiredStartDate=r.desired_start_date, estimatedDuration=r.estimated_duration, budget=_budget(r),
             deliveryMode=r.delivery_mode, ndaRequired=r.nda_required, ndaAccepted=r.nda_accepted_at is not None,
             status=r.status, sentAt=r.sent_at, respondBy=respond_by(r), closedAt=r.closed_at, reasonCode=r.reason_code,
             reasonNote=r.reason_note,
-            proposal=ProposalBrief(id=p.id, status="EXPIRED" if _expired(p) else p.status, total=_total(p),
+            proposal=ProposalBrief(id=p.id, status="EXPIRED" if _expired(p, zones.get(r.organization_id)) else p.status, total=_total(p),
                                    submittedAt=p.submitted_at, validUntil=p.valid_until) if p else None,
             groupSize=sizes.get(r.group_id, 1), deliverables=[] if hidden else r.deliverables,
             customDeliverables=[] if hidden else (r.custom_deliverables or []), dependencies=[] if hidden else r.dependencies,
@@ -337,10 +352,10 @@ def _pending_changes(p: Proposal) -> int:
     return sum(1 for c in p.scope_changes or [] if c.get("status") == "PENDING")
 
 
-def _readiness(p: Proposal, conflict: bool) -> ProposalReadinessOut:
+def _readiness(p: Proposal, conflict: bool, zone: str | None) -> ProposalReadinessOut:
     """Governance signals for the buyer's proposal card: can a contract be generated, is payment protected, is it on record."""
-    pending, missing = _pending_changes(p), _completeness(p)
-    if _expired(p):
+    pending, missing = _pending_changes(p), _completeness(p, zone)
+    if _expired(p, zone):
         ready, note = False, "This proposal has expired"
     elif conflict:
         ready, note = False, "The professional does not serve your country, so no contract can be agreed"
@@ -371,19 +386,21 @@ async def _proposals_out(session: AsyncSession, rows: list[Proposal]) -> list[Pr
     pros = await professional_facade.get_professionals(session, list({p.professional_id for p in rows}))
     orgs = {oid: await buyer_facade.get_organization(session, oid) for oid in {p.organization_id for p in rows}}
 
+    zones = {oid: deadlines.known_zone(o.time_zone) for oid, o in orgs.items() if o}
+
     def conflict(p: Proposal) -> bool:
         pro = pros.get(p.professional_id)
         return _conflict(set(pro.jurisdictions_served) if pro else set(), orgs.get(p.organization_id))
 
     return [ProposalOut(
         id=p.id, requestId=p.request_id, groupId=reqs[p.request_id].group_id, organizationId=p.organization_id,
-        professional=briefs[p.professional_id], status="EXPIRED" if _expired(p) else p.status, summary=p.summary,
+        professional=briefs[p.professional_id], status="EXPIRED" if _expired(p, zones.get(p.organization_id)) else p.status, summary=p.summary,
         scopeAlignment=p.scope_alignment, scopeNotes=p.scope_notes, deliverables=p.deliverables, milestones=p.milestones,
-        pricingModel=p.pricing_model, currency=p.currency, total=_total(p), startDate=p.start_date, endDate=p.end_date, assumptions=p.assumptions,
-        exclusions=p.exclusions, validUntil=p.valid_until, expired=_expired(p), revisionRequests=p.revision_requests,
+        pricingModel=p.pricing_model, currency=p.currency, total=_total(p), feeQuote=_fee_out(p), startDate=p.start_date, endDate=p.end_date, assumptions=p.assumptions,
+        exclusions=p.exclusions, validUntil=p.valid_until, expired=_expired(p, zones.get(p.organization_id)), revisionRequests=p.revision_requests,
         revisionCount=p.revision_count, submittedAt=p.submitted_at, decidedAt=p.decided_at, reasonCode=p.reason_code,
         reasonNote=p.reason_note, termsHash=p.terms_hash, deltas=_deltas(reqs[p.request_id], p),
-        scopeChanges=p.scope_changes or [], successCriteria=_success(reqs[p.request_id]), readiness=_readiness(p, conflict(p)),
+        scopeChanges=p.scope_changes or [], successCriteria=_success(reqs[p.request_id]), readiness=_readiness(p, conflict(p), zones.get(p.organization_id)),
         attachments=[file_out(a) for a in p.attachments or []],
         createdAt=p.created_at, updatedAt=p.updated_at, version=p.version,
     ) for p in rows]
@@ -462,7 +479,8 @@ async def create_requests(session: AsyncSession, actor: Actor, body: RequestIn) 
             budget_min_minor=body.budget.minMinor if body.budget else None,
             budget_max_minor=body.budget.maxMinor if body.budget else None,
             budget_currency=body.budget.currency if body.budget else None,
-            delivery_mode=body.deliveryMode, location=(body.location or "").strip() or None, nda_required=body.ndaRequired,
+            delivery_mode=body.deliveryMode, location=(body.location or "").strip() or None, work_country=body.workCountry,
+            nda_required=body.ndaRequired,
             attachments=attachments,
             deliverables=body.deliverables, custom_deliverables=body.customDeliverables, dependencies=list(body.dependencies),
             pricing_preferences=list(body.pricingPreferences),
@@ -532,6 +550,11 @@ async def cancel_request(session: AsyncSession, actor: Actor, request_id: uuid.U
     return (await _requests_out(session, actor, [r], viewer="BUYER"))[0]
 
 
+def market_facts(r: ProposalRequest) -> dict:
+    return {policy_facade.Attr.MARKET_SPECIALIZATION: r.specialization, policy_facade.Attr.MARKET_DELIVERY: r.delivery_mode,
+            policy_facade.Attr.MARKET_WORK_COUNTRY: r.work_country}
+
+
 async def _request_policy(session, actor, request):
     await policy_facade.require_allowed(session, await policy_facade.commercial_context(session,
         org_id=request.organization_id, professional_id=request.professional_id,
@@ -540,7 +563,7 @@ async def _request_policy(session, actor, request):
         amount=request.budget_max_minor or 0, currency=request.budget_currency,
         engagement_type=request.engagement_type, specialization=request.specialization,
         cost_center_id=request.cost_center_id,
-        extra={"request.briefDigest": hashlib.sha256(json.dumps({"service": request.service,
+        extra={**market_facts(request), "request.briefDigest": hashlib.sha256(json.dumps({"service": request.service,
             "objective": request.objective, "details": request.details,
             "deliverables": request.deliverables, "desiredStartDate": request.desired_start_date},
             sort_keys=True, default=str).encode()).hexdigest()}))
@@ -701,7 +724,7 @@ async def update_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
     return (await _proposals_out(session, [p]))[0]
 
 
-def _completeness(p: Proposal) -> list[str]:
+def _completeness(p: Proposal, zone: str | None) -> list[str]:
     missing = []
     if not p.summary:
         missing.append("a short summary for the buyer")
@@ -714,7 +737,7 @@ def _completeness(p: Proposal) -> list[str]:
         missing.append("a milestone for every deliverable")
     if not (p.start_date and p.end_date):
         missing.append("start and completion dates")
-    if not p.valid_until or p.valid_until < _today():
+    if not p.valid_until or _past_validity(p, zone):
         missing.append("a validity date that is today or later")
     return missing
 
@@ -743,7 +766,8 @@ async def submit_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
     r = await _request(session, p.request_id, lock=True)
     if r.status not in ("OPEN", "PROPOSAL_RECEIVED"):
         raise Conflict("This request is no longer open", code="REQUEST_NOT_OPEN")
-    missing = _completeness(p)
+    zone = await _org_zone(session, p.organization_id)
+    missing = _completeness(p, zone)
     if missing:
         raise ValidationFailed("Before sending, add " + "; ".join(missing), code="PROPOSAL_INCOMPLETE", extra={"missing": missing})
     try:
@@ -754,19 +778,21 @@ async def submit_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
             subject_type="Proposal", subject_id=p.id, actor_identity_id=actor.identity_id,
             amount=p.total_minor, currency=p.currency, engagement_type=r.engagement_type, specialization=r.specialization,
             cost_center_id=r.cost_center_id,
-            extra={"proposal.termsDigest": hashlib.sha256(json.dumps(_terms(r, p), sort_keys=True, default=str).encode()).hexdigest()}))
+            extra={**market_facts(r), "proposal.termsDigest": hashlib.sha256(json.dumps(_terms(r, p), sort_keys=True, default=str).encode()).hexdigest()}))
     except PolicyBlocked as blocked:
         if blocked.code == "POLICY_BLOCKED_MINIMUM_TRUST_TIER":
             needed = "A" if "Green" in blocked.detail else "B"
             await nudge_verification(p.professional_id, actor.identity_id, needed, r.id)
         raise
+    # The platform fee is fixed here and holds while the proposal is valid; sending a revision prices it again.
+    p.fee_quote = await escrow_facade.quote_fee(session, [int(m["amountMinor"]) for m in p.milestones], p.currency)
     revised = p.status == "REVISION_REQUESTED"
     PROPOSAL_STATES.assert_can(p.status, "SUBMITTED")
     p.status, p.submitted_at = "SUBMITTED", clock.now()
     if r.status == "OPEN":
         REQUEST_STATES.assert_can(r.status, "PROPOSAL_RECEIVED")
         r.status = "PROPOSAL_RECEIVED"
-    fire_at = datetime.combine(p.valid_until + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    fire_at = deadlines.start_of_day(p.valid_until + timedelta(days=1), zone)
     await schedule_timer(session, TIMER_EXPIRY, str(p.id), fire_at, {"proposalId": str(p.id)})
     _prop_evt(session, E.PROPOSAL_REVISED if revised else E.PROPOSAL_SUBMITTED, p, totalMinor=p.total_minor,
               currency=p.currency, validUntil=p.valid_until)
@@ -820,7 +846,7 @@ async def _buyer_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
 
 async def request_revision(session: AsyncSession, actor: Actor, proposal_id: uuid.UUID, body: RevisionIn) -> ProposalOut:
     p, _ = await _buyer_proposal(session, actor, proposal_id)
-    if _expired(p):
+    if _expired(p, await _org_zone(session, p.organization_id)):
         raise Conflict("This proposal has expired", code="PROPOSAL_EXPIRED")
     PROPOSAL_STATES.assert_can(p.status, "REVISION_REQUESTED")
     p.status = "REVISION_REQUESTED"
@@ -850,6 +876,16 @@ _CHANGE_LABEL = {"ADD_DELIVERABLE": "Add deliverable", "REMOVE_DELIVERABLE": "Re
 def _agreed_changes(p: Proposal) -> list[dict]:
     return [{"kind": c["kind"], "target": c.get("target"), "proposed": c["proposed"], "reason": c.get("reason")}
             for c in p.scope_changes or [] if c.get("status") == "ACCEPTED"]
+
+
+FEE_TERMS = ("quoteId", "scheduleId", "version", "chargeCode", "payer", "rateBps", "rounding", "refundRule")
+
+
+def _fee_out(p: Proposal) -> FeeQuoteOut | None:
+    q = p.fee_quote
+    return FeeQuoteOut(reference=escrow_facade.fee_reference(q["quoteId"]), version=q["version"], payer=q["payer"], rateBps=q["rateBps"], fee=MoneyDTO(amountMinor=q["feeMinor"], currency=p.currency),
+                       buyerTotal=MoneyDTO(amountMinor=q["buyerTotalMinor"], currency=p.currency),
+                       professionalNet=MoneyDTO(amountMinor=q["professionalNetMinor"], currency=p.currency)) if q else None
 
 
 def _terms(r: ProposalRequest, p: Proposal) -> dict:
@@ -887,7 +923,7 @@ async def accept_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
         raise Conflict("You asked for changes; wait for the revised proposal before accepting", code="REVISION_PENDING")
     if p.status not in ("SUBMITTED", "UNDER_REVIEW"):
         raise Conflict("This proposal is already decided", code="PROPOSAL_DECIDED")
-    if _expired(p):
+    if _expired(p, await _org_zone(session, p.organization_id)):
         raise Conflict("This proposal has expired and can no longer be accepted", code="PROPOSAL_EXPIRED")
     if pending := _pending_changes(p):
         raise Conflict(f"Accept or reject the {pending} suggested scope change{'s' if pending > 1 else ''} before accepting the "
@@ -909,6 +945,10 @@ async def accept_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
                             f"{_money(limit.minor, limit.currency)}; ask a colleague with a higher limit to accept",
                             code="SPEND_LIMIT_EXCEEDED")
 
+    if p.fee_quote is None and get_settings().fee_schedule_required:
+        raise Conflict("This proposal was sent before the platform fee was published. Ask for a revision so it shows the fee.",
+                       code="FEE_SCHEDULE_MISSING")
+
     r = await _request(session, p.request_id, lock=True)
     terms = _terms(r, p)
     decision = await policy_facade.require_allowed(session, await policy_facade.commercial_context(session,
@@ -916,7 +956,7 @@ async def accept_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
         subject_type="Proposal", subject_id=p.id, actor_identity_id=actor.identity_id,
         amount=p.total_minor, currency=p.currency, engagement_type=r.engagement_type, specialization=r.specialization,
         cost_center_id=r.cost_center_id,
-        extra={"proposal.termsDigest": hashlib.sha256(json.dumps(terms, sort_keys=True, default=str).encode()).hexdigest()}))
+        extra={**market_facts(r), "proposal.termsDigest": hashlib.sha256(json.dumps(terms, sort_keys=True, default=str).encode()).hexdigest()}))
     p.policy_version_id = decision.policy_version_id
     if decision.policy_version_id:
         terms.update(await policy_facade.contract_terms(session, p.organization_id, decision.policy_version_id))
@@ -935,6 +975,11 @@ async def accept_proposal(session: AsyncSession, actor: Actor, proposal_id: uuid
             "signatureDeadlineDays": settings.signature_deadline_days, "disputeEvidenceDays": settings.dispute_evidence_days,
             "directResolutionBusinessDays": settings.direct_resolution_business_days,
             "challengeWindowDays": settings.challenge_window_days, "partialReleaseAllowed": settings.partial_release_allowed}
+    # Fixed here for the life of the contract: changing the organisation's setting later never moves an agreed deadline.
+    if zone := deadlines.known_zone(org.time_zone if org else None):
+        terms["timeZone"] = zone
+    if p.fee_quote:  # the rule, not the amounts: a change order can change the price, never who pays the fee or how much
+        terms["fee"] = {k: p.fee_quote[k] for k in FEE_TERMS}
     p.terms_hash = hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
     PROPOSAL_STATES.assert_can(p.status, "ACCEPTED")
     p.status, p.decided_at, p.decided_by = "ACCEPTED", clock.now(), actor.identity_id
@@ -969,7 +1014,7 @@ async def decide_scope_change(session: AsyncSession, actor: Actor, proposal_id: 
     """Buyer: accept or reject one suggested scope change. Accepted ones become part of the agreed scope (and of the
     contract); a rejected one does not, and the buyer can ask for a revision. Audited."""
     p, _ = await _buyer_proposal(session, actor, proposal_id)
-    if p.status not in ("SUBMITTED", "UNDER_REVIEW") or _expired(p):
+    if p.status not in ("SUBMITTED", "UNDER_REVIEW") or _expired(p, await _org_zone(session, p.organization_id)):
         raise Conflict("Scope changes are decided while the proposal waits for your decision", code="PROPOSAL_NOT_OPEN")
     changes = [dict(c) for c in p.scope_changes or []]
     target = next((c for c in changes if c["id"] == change_id), None)
@@ -991,7 +1036,8 @@ async def decide_scope_change(session: AsyncSession, actor: Actor, proposal_id: 
 
 async def expire(session: AsyncSession, payload: dict) -> None:
     p = await session.get(Proposal, uuid.UUID(payload["proposalId"]), with_for_update=True)
-    if p is None or p.status not in LIVE_PROPOSAL or (p.valid_until and p.valid_until >= _today()):
+    if p is None or p.status not in LIVE_PROPOSAL or (
+            p.valid_until and not _past_validity(p, await _org_zone(session, p.organization_id))):
         return
     r = await session.get(ProposalRequest, p.request_id, with_for_update=True)
     await _end_proposal(session, p, "EXPIRED", "VALIDITY_ENDED", None)

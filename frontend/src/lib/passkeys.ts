@@ -11,6 +11,11 @@ const toB64url = (buf: ArrayBuffer | null) =>
 type Json = Record<string, unknown>
 interface Descriptor { id: string; type: 'public-key'; transports?: string[] }
 
+/** Remembers that a passkey was added or used in this browser, so the sign-in page offers it only where it can work. */
+const USED_KEY = 'zk.passkeyUsed'
+const markUsed = () => { try { localStorage.setItem(USED_KEY, '1') } catch { /* storage is off: the button stays hidden */ } }
+export const passkeyUsedHere = () => { try { return localStorage.getItem(USED_KEY) === '1' } catch { return false } }
+
 export const passkeysSupported = () => typeof window !== 'undefined' && !!window.PublicKeyCredential && !!navigator.credentials
 
 const descriptors = (list?: Descriptor[]) =>
@@ -23,6 +28,7 @@ export async function createPasskey(options: Json): Promise<Json> {
     publicKey: { ...o, challenge: toBytes(o.challenge), user: { ...o.user, id: toBytes(o.user.id) }, excludeCredentials: descriptors(o.excludeCredentials) },
   }) as PublicKeyCredential | null
   if (!cred) throw new Error('No passkey was created')
+  markUsed()
   const r = cred.response as AuthenticatorAttestationResponse
   return {
     id: cred.id, rawId: toB64url(cred.rawId), type: cred.type, clientExtensionResults: cred.getClientExtensionResults(),
@@ -38,6 +44,7 @@ export async function signWithPasskey(options: Json): Promise<Json> {
     publicKey: { ...o, challenge: toBytes(o.challenge), allowCredentials: descriptors(o.allowCredentials) },
   }) as PublicKeyCredential | null
   if (!cred) throw new Error('No passkey was used')
+  markUsed()
   const r = cred.response as AuthenticatorAssertionResponse
   return {
     id: cred.id, rawId: toB64url(cred.rawId), type: cred.type, clientExtensionResults: cred.getClientExtensionResults(),

@@ -1,5 +1,6 @@
 import type { Money } from '../api/orgs'
 import type { PayoutStatement } from '../api/escrow'
+import { fromMinor, minorDigits } from './currencies'
 
 /* Pure helpers for the professional's payout statement page (pages/PayoutStatement.tsx). */
 
@@ -7,7 +8,9 @@ import type { PayoutStatement } from '../api/escrow'
 export function formatStatementMoney(m: Money | null | undefined): string {
   if (!m) return '—'
   if (!/^[A-Z]{3}$/.test(m.currency ?? '')) return (m.amountMinor / 100).toFixed(2)
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency: m.currency }).format(m.amountMinor / 100)
+  const digits = minorDigits(m.currency)
+  return new Intl.NumberFormat(undefined, { style: 'currency', currency: m.currency, minimumFractionDigits: digits, maximumFractionDigits: digits })
+    .format(fromMinor(m.amountMinor, m.currency))
 }
 
 /** Basis points as a percentage label: 1000 -> "10%", 1250 -> "12.5%". */

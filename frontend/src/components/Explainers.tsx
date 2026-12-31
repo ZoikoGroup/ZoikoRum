@@ -72,9 +72,9 @@ export const EXPLAINERS: Explainer[] = [
         protects you from paying in advance for work that never arrives. Retainers and fractional roles work the same way, period
         by period.</p>
       <p>When the professional submits the work, you review it against the acceptance criteria written into the contract, then
-        accept it or ask for a revision with a reason. Only your acceptance releases the money to the professional, minus the
-        platform fee, and you receive a receipt for your records. If you do nothing, you are reminded; money is never released
-        silently without a clear rule both sides agreed to.</p>
+        accept it or ask for a revision with a reason. Only your acceptance releases the money to the professional. Your
+        agreement says who pays the platform fee. You receive a receipt for your records. If you do nothing, you are
+        reminded; money is never released silently without a clear rule both sides agreed to.</p>
       <p>If something goes wrong, either side can raise a dispute on the milestone. The money is frozen immediately, both sides add
         evidence that cannot be edited afterwards, and the case is settled directly or by a neutral mediator with written reasons.
         One independent appeal is available. The outcome, whether a full release, a refund or a split, is carried out exactly

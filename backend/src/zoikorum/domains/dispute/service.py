@@ -10,7 +10,7 @@ preserve the original settlement; policy-pinned automatic intake freezes eligibl
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,9 +28,10 @@ from zoikorum.domains.dispute.schemas import (
 from zoikorum.domains.identity import facade as identity_facade
 from zoikorum.domains.policy import facade as policy_facade
 from zoikorum.domains.professional import facade as professional_facade
-from zoikorum.shared import clock, fx
+from zoikorum.shared import clock, deadlines, fx
 from zoikorum.shared.auth import Actor, OrgRole
 from zoikorum.shared.capabilities import Cap, capabilities_for
+from zoikorum.shared.currencies import money_text
 from zoikorum.shared.errors import Conflict, Forbidden, NotFound, PolicyBlocked, ValidationFailed
 from zoikorum.shared.event_catalog import E
 from zoikorum.shared.events import record_audit, record_event
@@ -55,7 +56,7 @@ TIMER_EVIDENCE = "dispute.evidence_window"
 TIMER_DIRECT = "dispute.direct_resolution_window"
 TIMER_RECOMMENDATION = "dispute.recommendation_answer"  # an unanswered recommendation counts as declined
 TIMER_CHALLENGE = "dispute.provisional_challenge"  # a binding recommendation / enterprise admin decision takes effect
-CHALLENGE_PERIOD = timedelta(days=7)  # time to appeal a provisional decision before it takes effect
+CHALLENGE_DAYS = 7  # time to appeal a provisional decision before it takes effect
 AGREEMENT_KINDS = ("BINDING_RECOMMENDATION", "ENTERPRISE_ADMIN")
 # Pinned policy keys (contract terms) that make a path apply without per-dispute consent; consent is the fallback.
 AGREEMENT_POLICY_KEYS = {"BINDING_RECOMMENDATION": "disputeBindingRecommendation", "ENTERPRISE_ADMIN": "disputeEnterpriseAdminDecision"}
@@ -67,7 +68,7 @@ OUTCOME_LABEL = {"REWORK": "rework", "PARTIAL_RELEASE": "partial release", "FULL
 
 
 def _money(minor: int, ccy: str) -> str:
-    return f"{ccy} {minor / 100:,.2f}"
+    return money_text(minor, ccy)
 
 
 add_business_days = clock.add_business_days
@@ -203,21 +204,31 @@ async def _allocations_out(session: AsyncSession, c: DisputeCase, allocations: l
 
 # ---- Reads ---------------------------------------------------------------------------------------------
 
-def _next_step(c: DisputeCase, viewer: str) -> str:
+async def _zone(session: AsyncSession, c: DisputeCase) -> str | None:
+    """Dispute deadlines follow the time zone of the agreement (shared/deadlines.py)."""
+    k = await contract_facade.get_contract(session, c.contract_id)
+    return k.time_zone if k else None
+
+
+def _when(at: datetime | str, zone: str | None) -> str:
+    return deadlines.local_text(datetime.fromisoformat(at) if isinstance(at, str) else at, zone)
+
+
+def _next_step(c: DisputeCase, viewer: str, zone: str | None) -> str:
     p = c.provisional_decision
     if p and c.status in OPEN:
         who = "The binding recommendation" if p["path"] == "MEDIATION" else "The enterprise admin's decision"
         if p.get("appealed"):
             return f"{who} was appealed; an independent reviewer decides whether it stands. Nothing has moved yet."
-        return (f"{who} becomes the final decision on {p['challengeEndsAt'][:10]} unless a party appeals before then "
+        return (f"{who} becomes the final decision after {_when(p['challengeEndsAt'], zone)} unless a party appeals before then "
                 "(new material evidence or a procedural error).")
     if c.status == "EVIDENCE_COLLECTION":
         mine = viewer in c.evidence_complete
         return ("You marked your evidence complete; waiting for the other party or the deadline." if mine else
-                f"Add your evidence by {c.evidence_deadline:%d %b %Y %H:%M} UTC, then mark it complete.") if viewer in ("BUYER", "PROFESSIONAL") \
+                f"Add your evidence by {_when(c.evidence_deadline, zone)}, then mark it complete.") if viewer in ("BUYER", "PROFESSIONAL") \
             else "Parties are submitting evidence."
     if c.status == "DIRECT_RESOLUTION":
-        return f"Make or answer a structured proposal before {c.direct_deadline:%d %b %Y} — otherwise the case goes to a mediator."
+        return f"Make or answer a structured proposal by {_when(c.direct_deadline, zone)} — otherwise the case goes to a mediator."
     if c.status == "MEDIATION":
         if c.arbitration:
             return (f"Referred to external arbitration ({c.arbitration['forum']}). The money stays frozen until the platform's Legal "
@@ -267,7 +278,7 @@ async def _out(session: AsyncSession, actor: Actor, c: DisputeCase, viewer: str)
         viewerRole=viewer, canEscalate=c.status == "DIRECT_RESOLUTION" and viewer in ("BUYER", "PROFESSIONAL")
         and (mediation_required or any(p.status == "REJECTED" for p in proposals)),
         nextStep="The buyer organisation's policy needs a mediator for a dispute of this size: escalate to start mediation."
-        if mediation_required and c.status == "DIRECT_RESOLUTION" else _next_step(c, viewer), createdAt=c.created_at,
+        if mediation_required and c.status == "DIRECT_RESOLUTION" else _next_step(c, viewer, k.time_zone), timeZone=k.time_zone, createdAt=c.created_at,
     )
 
 
@@ -323,7 +334,7 @@ async def open_dispute(session: AsyncSession, actor: Actor, body: DisputeIn) -> 
     # (a defect found after acceptance); after it, only about the payment itself (a release the buyer's approver refused).
     stuck = {i for i in wanted if ms[i].status == "ACCEPTED" and await escrow_facade.release_stuck(session, i)}
     window = int((await contract_facade.policy_controls(session, k.id)).get("challengeWindowDays") or 0)
-    in_window = {i for i in stuck if window and ms[i].accepted_at and clock.now() < ms[i].accepted_at + timedelta(days=window)}
+    in_window = {i for i in stuck if window and ms[i].accepted_at and clock.now() < deadlines.days_after(ms[i].accepted_at, window, k.time_zone)}
     if stuck - in_window and body.category != "PAYMENT_RELEASE":
         raise ValidationFailed("Accepted work whose payment is held can only be disputed as \"Payment & release\"",
                                code="PAYMENT_RELEASE_ONLY")
@@ -343,8 +354,8 @@ async def open_dispute(session: AsyncSession, actor: Actor, body: DisputeIn) -> 
                     category=body.category, summary=body.summary.strip(), desired_outcome=body.desiredOutcome, context=body.context.strip(),
                     initiated_by=actor.identity_id, initiator_party=party, status="EVIDENCE_COLLECTION", currency=k.currency,
                     disputed_minor=sum(ms[i].amount_minor for i in wanted),
-                    evidence_deadline=now + timedelta(days=(await contract_facade.policy_controls(session, k.id)).get(
-                        "disputeEvidenceDays", get_settings().dispute_evidence_days)), evidence_complete=[])
+                    evidence_deadline=deadlines.days_after(now, (await contract_facade.policy_controls(session, k.id)).get(
+                        "disputeEvidenceDays", get_settings().dispute_evidence_days), k.time_zone), evidence_complete=[])
     session.add(c)
     await session.flush()
     label = await _actor_label(session, actor, party)
@@ -411,8 +422,10 @@ async def _after_evidence(session: AsyncSession, c: DisputeCase) -> None:
     CASE_STATES.assert_can(c.status, "DIRECT_RESOLUTION")
     c.status = "DIRECT_RESOLUTION"
     controls = await contract_facade.policy_controls(session, c.contract_id)
-    c.direct_deadline = add_business_days(clock.now(), controls.get("directResolutionBusinessDays", get_settings().dispute_direct_resolution_business_days))
-    _log(session, c, "DIRECT", "System", f"Direct resolution window open until {c.direct_deadline:%d %b %Y}. Use structured proposals.")
+    zone = await _zone(session, c)
+    c.direct_deadline = deadlines.business_days_after(
+        clock.now(), controls.get("directResolutionBusinessDays", get_settings().dispute_direct_resolution_business_days), zone)
+    _log(session, c, "DIRECT", "System", f"Direct resolution window open until {_when(c.direct_deadline, zone)}. Use structured proposals.")
     await schedule_timer(session, TIMER_DIRECT, str(c.id), c.direct_deadline, {"disputeId": str(c.id)})
 
 
@@ -568,14 +581,14 @@ async def recommend(session: AsyncSession, actor: Actor, case_id: uuid.UUID, bod
         p = await _set_provisional(session, c, "MEDIATION", body.outcome, allocations, body.summary.strip(), body.citations, actor.identity_id)
         c.recommendation = {**c.recommendation, "challengeEndsAt": p["challengeEndsAt"]}
         _log(session, c, "RECOMMENDATION", "Mediator", f"Binding recommendation issued: {OUTCOME_LABEL[body.outcome]}. It becomes the "
-             f"decision on {p['challengeEndsAt'][:10]} unless a party appeals.")
+             f"decision after {_when(p['challengeEndsAt'], await _zone(session, c))} unless a party appeals.")
         _evt(session, E.DISPUTE_RECOMMENDATION_ISSUED, c, outcome=body.outcome, binding=True)
         await session.flush()
         return await _out(session, actor, c, "MEDIATOR")
     _log(session, c, "RECOMMENDATION", "Mediator", f"Recommendation issued: {OUTCOME_LABEL[body.outcome]}. Binding only if both parties accept.")
     _evt(session, E.DISPUTE_RECOMMENDATION_ISSUED, c, outcome=body.outcome)
     # Mediation must not stall with the money frozen: a party who does not answer in time is treated as declining.
-    answer_by = add_business_days(clock.now(), get_settings().dispute_direct_resolution_business_days)
+    answer_by = deadlines.business_days_after(clock.now(), get_settings().dispute_direct_resolution_business_days, await _zone(session, c))
     await schedule_timer(session, TIMER_RECOMMENDATION, f"{c.id}:{c.recommendation['issuedAt']}", answer_by,
                          {"disputeId": str(c.id), "issuedAt": c.recommendation["issuedAt"]})
     await session.flush()
@@ -612,7 +625,7 @@ async def answer_recommendation(session: AsyncSession, actor: Actor, case_id: uu
         raise Conflict("This binding recommendation was set aside on appeal", code="RECOMMENDATION_SET_ASIDE")
     if binding and not accept:
         raise Conflict("Both parties agreed this recommendation is binding. To challenge it, appeal before "
-                       f"{c.provisional_decision['challengeEndsAt'][:10]}.", code="BINDING_RECOMMENDATION")
+                       f"{_when(c.provisional_decision['challengeEndsAt'], await _zone(session, c))}.", code="BINDING_RECOMMENDATION")
     if accept and party == "BUYER":
         await _require_buyer_authority(session, actor, c, _release(r["allocations"]))
     r["acceptedBy" if accept else "rejectedBy"] = [*r["acceptedBy" if accept else "rejectedBy"], party]
@@ -744,7 +757,7 @@ async def file_appeal(session: AsyncSession, actor: Actor, case_id: uuid.UUID, b
         if not c.decision or c.decision.get("decisionPath") != "PLATFORM" or not c.decided_at:
             raise Conflict("Only a platform decision, a binding recommendation or an enterprise admin decision can be appealed",
                            code="APPEAL_INELIGIBLE")
-        if clock.now() > c.decided_at + timedelta(days=14):
+        if clock.now() > deadlines.days_after(c.decided_at, 14, await _zone(session, c)):
             raise Conflict("The appeal window has ended", code="APPEAL_WINDOW_ENDED")
     if await session.scalar(select(DisputeAppeal.id).where(DisputeAppeal.case_id == c.id)):
         raise Conflict("An appeal already exists for this decision", code="APPEAL_EXISTS")
@@ -827,7 +840,7 @@ async def automatic_case(session, contract_id, milestone_ids, category, trigger)
                     organization_id=k.organization_id, professional_id=k.professional_id, milestone_ids=[str(m.id) for m in eligible],
                     category=category, summary=f"Policy-triggered review: {trigger}", desired_outcome="REWORK", context="Automatic intake only; evidence and human review determine the outcome.",
                     initiated_by=None, initiator_party="PLATFORM", currency=k.currency, disputed_minor=sum(m.amount_minor for m in eligible),
-                    evidence_deadline=clock.now() + timedelta(days=controls.get("disputeEvidenceDays", get_settings().dispute_evidence_days)), evidence_complete=[])
+                    evidence_deadline=deadlines.days_after(clock.now(), controls.get("disputeEvidenceDays", get_settings().dispute_evidence_days), k.time_zone), evidence_complete=[])
     session.add(c); await session.flush()
     _log(session, c, "OPENED", "Platform policy", c.summary)
     _evt(session, E.DISPUTE_INITIATED, c, milestoneIds=c.milestone_ids, category=category, desiredOutcome="REWORK", initiatedBy=None, trigger=trigger)
@@ -836,13 +849,12 @@ async def automatic_case(session, contract_id, milestone_ids, category, trigger)
 
 
 async def schedule_deadlines(session, payload):
-    from datetime import datetime, time, timezone
     k = await contract_facade.get_contract(session, uuid.UUID(str(payload["contractId"])))
     if not k or not (await contract_facade.policy_controls(session, k.id)).get("autoDisputeMissedDeadline"):
         return
     for m in k.milestones:
         if m.due_date and m.status not in ("ACCEPTED", "CANCELLED"):
-            due = datetime.combine(m.due_date + timedelta(days=1), time.min, timezone.utc)
+            due = deadlines.start_of_day(m.due_date + timedelta(days=1), k.time_zone)
             await schedule_timer(session, TIMER_MISSED_DEADLINE, f"{m.id}:{k.contract_version}:{payload.get('fundingId', 'activation')}", due,
                                  {"contractId": str(k.id), "milestoneId": str(m.id), "dueDate": str(m.due_date)})
 
@@ -852,7 +864,7 @@ async def missed_deadline(session, payload):
     if not k or not (await contract_facade.policy_controls(session, k.id)).get("autoDisputeMissedDeadline"):
         return
     m = next((m for m in k.milestones if str(m.id) == payload["milestoneId"]), None)
-    if not m or str(m.due_date) != payload["dueDate"] or not m.due_date or m.due_date >= clock.now().date() or m.status not in ("IN_PROGRESS", "REVISION_REQUESTED"):
+    if not m or str(m.due_date) != payload["dueDate"] or not m.due_date or m.due_date >= deadlines.local_date(clock.now(), k.time_zone) or m.status not in ("IN_PROGRESS", "REVISION_REQUESTED"):
         return
     await automatic_case(session, k.id, {m.id}, "TIMELINE_DELAY", "missed delivery deadline")
 
@@ -1269,7 +1281,7 @@ async def decide_as_enterprise_admin(session: AsyncSession, actor: Actor, case_i
     await cancel_timer(session, TIMER_DIRECT, str(c.id))
     p = await _set_provisional(session, c, "ENTERPRISE_ADMIN", body.outcome, allocations, body.summary.strip(), body.citations, actor.identity_id)
     _log(session, c, "ENTERPRISE_DECISION", await _actor_label(session, actor, "BUYER") + " as enterprise admin",
-         f"Decision issued: {OUTCOME_LABEL[body.outcome]}. It takes effect on {p['challengeEndsAt'][:10]} unless a party appeals.")
+         f"Decision issued: {OUTCOME_LABEL[body.outcome]}. It takes effect after {_when(p['challengeEndsAt'], await _zone(session, c))} unless a party appeals.")
     record_audit(session, "dispute.enterprise_admin.decided", object_type="DisputeCase", object_id=c.id, tenant_id=c.organization_id,
                  details={"outcome": body.outcome})
     await session.flush()
@@ -1279,13 +1291,14 @@ async def decide_as_enterprise_admin(session: AsyncSession, actor: Actor, case_i
 async def _set_provisional(session: AsyncSession, c: DisputeCase, path: str, outcome: str, allocations: list[dict], summary: str,
                            citations: list[str], decided_by: uuid.UUID) -> dict:
     now = clock.now()
-    ends = now + CHALLENGE_PERIOD
+    zone = await _zone(session, c)
+    ends = deadlines.days_after(now, CHALLENGE_DAYS, zone)
     c.provisional_decision = {"path": path, "outcome": outcome, "allocations": allocations, "summary": summary, "citations": citations,
                               "decidedBy": str(decided_by), "issuedAt": now.isoformat(), "challengeEndsAt": ends.isoformat(), "appealed": False}
     await schedule_timer(session, TIMER_CHALLENGE, f"{c.id}:{now.isoformat()}", ends, {"disputeId": str(c.id), "issuedAt": now.isoformat()})
     _evt(session, E.DISPUTE_PROVISIONAL_DECISION_ISSUED, c, decisionPath=path, outcome=outcome, challengeEndsAt=ends.isoformat(),
          message=f"A {'binding mediator recommendation' if path == 'MEDIATION' else 'decision by the enterprise admin'} was issued "
-                 f"({OUTCOME_LABEL[outcome]}). It takes effect on {ends:%d %b %Y} unless a party appeals.")
+                 f"({OUTCOME_LABEL[outcome]}). It takes effect after {_when(ends, zone)} unless a party appeals.")
     return c.provisional_decision
 
 

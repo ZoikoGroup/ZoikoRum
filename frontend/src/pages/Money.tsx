@@ -3,7 +3,9 @@ import { useTwoStepReady } from '../auth/useTwoStep'
 import { Link } from 'react-router-dom'
 import { contractApi, type Contract } from '../api/contracts'
 import { escrowApi, paymentsApi, PAYOUT_STATUS, type Charge, type Earnings, type Escrow, type Invoice, type Refund } from '../api/escrow'
-import { formatMoney, orgApi } from '../api/orgs'
+import { formatMoney, orgApi, type Money as Amount } from '../api/orgs'
+import { releasedWork } from '../lib/fees'
+import { fromMinor, minorDigits } from '../lib/currencies'
 import { CURRENCIES } from '../api/professional'
 import { useAuth } from '../auth/AuthContext'
 import { Icon } from '../components/dashboard'
@@ -18,6 +20,9 @@ import { ApprovalCountdown } from '../components/EscrowPanels'
 
 /* Money screens (Step 8): the professional's Earnings (payout account + payouts) and the customer's Payments
    & Protection (escrow across engagements, charges, invoices). Test mode: a fake payment provider, no real money. */
+
+/** For the CSV: digits only, with the currency's own decimals. */
+const plainAmount = (m: Amount) => fromMinor(m.amountMinor, m.currency).toFixed(minorDigits(m.currency))
 
 export function EarningsPage() {
   const { user } = useAuth()
@@ -57,7 +62,7 @@ export function EarningsPage() {
 
   if (isNoProfile(error)) return (
     <>
-      <PortalHeader eyebrow="Earnings" title="Your earnings" subtitle="Money released for accepted milestones, paid out to your bank account after the platform fee." />
+      <PortalHeader eyebrow="Earnings" title="Your earnings" subtitle="Money released for accepted milestones, paid out to your bank account." />
       <NoProfileYet>Your payouts, platform fees and payout account appear here once you have a profile and buyers accept your work.</NoProfileYet>
     </>
   )
@@ -65,14 +70,14 @@ export function EarningsPage() {
   return (
     <>
       {modal}
-      <PortalHeader eyebrow="Earnings" title="Your earnings" subtitle="Money released for accepted milestones, paid out to your bank account after the platform fee." />
+      <PortalHeader eyebrow="Earnings" title="Your earnings" subtitle="Money released for accepted milestones, paid out to your bank account." />
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
       <ErrorAlert error={error} />
       <div className="stat-row four">
         <StatCard icon="check" tone="green" value={total('settled')} label="Paid out" sub="Settled to your bank, by currency" />
         <StatCard icon="clock" tone="amber" value={total('pending')} label="Waiting" sub={data?.payoutAccount ? 'Being sent' : 'Add a payout account'} />
         <StatCard icon="lock" tone="blue" value={held} label="Secured in escrow" sub="Funded, not yet accepted" />
-        <StatCard icon="wallet" tone="violet" value={total('fees')} label="Platform fees" sub="Deducted from releases" />
+        <StatCard icon="wallet" tone="violet" value={total('fees')} label="Platform fees" sub="Taken from your releases" />
       </div>
       <div className="home-grid wide">
         <section className="card panel">
@@ -89,7 +94,7 @@ export function EarningsPage() {
                   <tr key={p.id}>
                     <td><Link to={`/app/professional/engagements/${p.contractId}`}>{title(p.contractId)}</Link></td>
                     <td className="small">{m ? `M${m.sequence} ${m.title}` : '—'}</td>
-                    <td>{formatMoney(p.gross)}</td><td className="small">−{formatMoney(p.fee)}</td><td><strong>{formatMoney(p.net)}</strong></td>
+                    <td>{formatMoney(p.gross)}</td><td className="small">{p.fee.amountMinor > 0 ? `−${formatMoney(p.fee)}` : '—'}</td><td><strong>{formatMoney(p.net)}</strong></td>
                     <td><span className={`badge ${p.delayReason ? 'warn' : PAYOUT_STATUS[p.status].tone}`}>{p.delayReason && p.status !== 'QUEUED' ? 'Delayed' : PAYOUT_STATUS[p.status].label}</span>
                       {p.delayReason && <div className="muted small">{p.delayReason}</div>}</td>
                     <td className="small">{p.settledAt ? <>Arrived {new Date(p.settledAt).toLocaleDateString()}</>
@@ -141,7 +146,7 @@ export function EarningsPage() {
           <SidePanel title="How you get paid">
             <ol className="side-steps">{[['Buyer funds a milestone', 'The money is held in escrow; you see "Funds secured".'],
               ['You deliver and the buyer accepts', 'Acceptance releases the milestone amount.'],
-              ['Platform fee is deducted', 'The net amount is paid to your payout account.']].map(([t, d], i) => (
+              ['You are paid', 'The money goes to your payout account. Your agreement says who pays the platform fee.']].map(([t, d], i) => (
               <li key={t}><span className="n">{i + 1}</span><span><strong>{t}</strong><br /><span className="muted small">{d}</span></span></li>))}</ol>
           </SidePanel>
         </aside>
@@ -194,7 +199,7 @@ export function CustomerPaymentsPage() {
       {configuration && !configuration.configured && <p role="status">Online payments are unavailable. Please try again later.</p>}
       <div className="stat-row four">
         <StatCard icon="lock" tone="amber" value={formatCurrencies(escrows.map(e => e.held))} label="In escrow" sub="Held until you accept" />
-        <StatCard icon="check" tone="green" value={formatCurrencies(escrows.flatMap(e => [e.released, e.fees]))} label="Released" sub="Paid for accepted work" />
+        <StatCard icon="check" tone="green" value={formatCurrencies(escrows.map(releasedWork))} label="Released" sub="Paid for accepted work" />
         <StatCard icon="wallet" tone="blue" value={paid} label="Total paid" sub={`${charges.filter((c) => c.status === 'CAPTURED').length} payment(s)`} />
         <StatCard icon="download" tone="violet" value={formatCurrencies(escrows.map(e => e.refunded))} label="Refunded" sub="Returned to you" />
       </div>
@@ -225,7 +230,7 @@ export function CustomerPaymentsPage() {
         ) : (
           <table className="data"><thead><tr><th>Engagement</th><th>Total</th><th>In escrow</th><th>Released</th><th>Not funded</th><th>Status</th><th>Release receipts</th></tr></thead>
             <tbody>{escrows.map((e) => <tr key={e.id}><td><Link to={`/app/engagements/${e.contractId}`}><strong>{title(e.contractId)}</strong></Link></td>
-              <td>{formatMoney(e.total)}</td><td>{formatMoney(e.held)}</td><td>{formatMoney({ amountMinor: e.released.amountMinor + e.fees.amountMinor, currency: e.currency })}</td>
+              <td>{formatMoney(e.total)}</td><td>{formatMoney(e.held)}</td><td>{formatMoney(releasedWork(e))}</td>
               <td>{formatMoney(e.unfunded)}</td><td className="small">{e.status.replace(/_/g, ' ').toLowerCase()}
                 {e.allocations.filter((x) => x.state === 'RELEASE_PENDING_APPROVAL' && x.releaseApprovalDueAt).map((x) => <div key={x.milestoneId}>
                   M{x.sequence}: <ApprovalCountdown due={x.releaseApprovalDueAt!} /></div>)}</td>
@@ -239,7 +244,7 @@ export function CustomerPaymentsPage() {
         ) : (
           <table className="data"><thead><tr><th>Date</th><th>Engagement</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead>
             <tbody>{charges.map((c) => <tr key={c.id}><td className="small">{new Date(c.createdAt).toLocaleString()}</td><td className="small">{title(c.contractId)}</td>
-              <td>{formatMoney(c.amount)}</td><td className="small">{c.methodLabel}</td>
+              <td>{formatMoney(c.amount)}</td><td className="small">{c.methodLabel}{c.feeReference && <div className="muted">Fee reference {c.feeReference}</div>}</td>
               <td><span className={`badge ${c.status === 'CAPTURED' ? 'green' : c.status === 'CHARGED_BACK' ? 'warn' : ''}`}>{c.status === 'CAPTURED' ? 'Paid into escrow'
                 : c.status === 'CHARGED_BACK' ? 'Reversed by your card issuer' : c.status === 'FAILED' ? `Failed: ${c.failureMessage}` : 'Processing'}</span></td></tr>)}</tbody></table>
         ))}
@@ -248,7 +253,7 @@ export function CustomerPaymentsPage() {
         ) : (
           <table className="data"><thead><tr><th>Invoice</th><th>Engagement</th><th>Description</th><th>Amount</th><th>Issued</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>{invoices.map((i) => <tr key={i.id}><td><code>{i.number}</code></td><td className="small">{title(i.contractId)}</td>
-              <td className="small">{i.lines.map((l) => l.description).join(', ')}</td><td>{formatMoney(i.total)}</td>
+              <td className="small">{i.lines.map((l) => l.description).join(', ')}{i.feeReference && <div className="muted">Fee reference {i.feeReference}</div>}</td><td>{formatMoney(i.total)}</td>
               <td className="small">{new Date(i.issuedAt).toLocaleDateString()}</td>
               <td><button className="btn btn-ghost btn-sm" onClick={() => paymentsApi.invoicePdf(i.id)
                 .then((b) => saveBlob(`${i.number}.pdf`, b)).catch(setError)}>
@@ -257,10 +262,10 @@ export function CustomerPaymentsPage() {
         {(charges.length > 0 || invoices.length > 0) && (
           <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
             <button className="btn btn-secondary btn-sm" onClick={() => downloadFile(`zoikorum-payments-${new Date().toISOString().slice(0, 10)}.csv`, csv([
-              ['Type', 'Date', 'Reference', 'Engagement', 'Description', 'Amount', 'Currency', 'Status'],
-              ...charges.map((c) => ['Payment', c.createdAt, c.id, title(c.contractId), c.methodLabel, (c.amount.amountMinor / 100).toFixed(2), c.amount.currency, c.status]),
+              ['Type', 'Date', 'Reference', 'Engagement', 'Description', 'Amount', 'Currency', 'Status', 'Fee reference'],
+              ...charges.map((c) => ['Payment', c.createdAt, c.id, title(c.contractId), c.methodLabel, plainAmount(c.amount), c.amount.currency, c.status, c.feeReference ?? '']),
               ...invoices.map((i) => ['Invoice', i.issuedAt, i.number, title(i.contractId), i.lines.map((l) => l.description).join('; '),
-                (i.total.amountMinor / 100).toFixed(2), i.total.currency, 'ISSUED']),
+                plainAmount(i.total), i.total.currency, 'ISSUED', i.feeReference ?? '']),
             ]), 'text/csv')}><Icon name="download" /> Export CSV</button>
           </div>
         )}

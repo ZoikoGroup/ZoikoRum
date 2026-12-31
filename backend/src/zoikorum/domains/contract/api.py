@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from zoikorum.domains.contract import service, tasks
 from zoikorum.domains.contract.schemas import (
-    AdminContractOut, AdminContractSummaryOut,
+    AcceptIn, AdminContractOut, AdminContractSummaryOut,
     PartialOfferIn, ChangeOrderDecisionIn, ChangeOrderIn, ContractOut, ContractSummaryOut, DraftTextIn, EvidenceIn, ReviewIn,
     RevisionIn, SignIn, SubmissionDraftOut, SubmitIn, TerminateIn, TerminationDecisionIn,
 )
@@ -173,8 +173,8 @@ async def review(milestone_id: uuid.UUID, body: ReviewIn, actor: CurrentActor, s
 
 
 @router.post("/v1/milestones/{milestone_id}/accept", response_model=ContractOut)
-async def accept(milestone_id: uuid.UUID, actor: CurrentActor, session: DbSession, idem: IdempotencyKey):
-    return await idem.run(session, actor, lambda: service.accept_milestone(session, actor, milestone_id))
+async def accept(milestone_id: uuid.UUID, actor: CurrentActor, session: DbSession, idem: IdempotencyKey, body: AcceptIn | None = None):
+    return await idem.run(session, actor, lambda: service.accept_milestone(session, actor, milestone_id, body.submissionId if body else None))
 
 
 class CancelCyclesIn(BaseModel):

@@ -15,6 +15,8 @@ Who may approve (never the requester, nor the person a role change is about):
     FINANCIAL_EXCEPTION_RESOLVE                 Financial Operations or Platform Admin
     DEAD_LETTER_REPLAY_FINANCIAL                Financial Operations (only they may replay money events)
     AUDIT_EXPORT                                Compliance Officer or Legal
+    MARKET_CHANGE                               Legal or Compliance Officer
+    FEE_SCHEDULE_CHANGE                         Financial Operations or Platform Admin
 """
 
 from __future__ import annotations
@@ -30,14 +32,16 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from zoikorum.config import get_settings
-from zoikorum.domains.admin import switches
+from zoikorum.domains.admin import markets, switches
 from zoikorum.domains.admin.models import ApprovalRequest
 from zoikorum.domains.audit import facade as audit_facade
+from zoikorum.domains.escrow import facade as escrow_facade
 from zoikorum.domains.identity import facade as identity_facade
 from zoikorum.domains.payments import facade as payments_facade
 from zoikorum.shared import clock
 from zoikorum.shared.auth import Actor, PlatformRole
 from zoikorum.shared.capabilities import Cap
+from zoikorum.shared.crypto import sha256_hex
 from zoikorum.shared.errors import Conflict, DomainError, Forbidden, NotFound, ValidationFailed
 from zoikorum.shared.event_catalog import E
 from zoikorum.shared.events import record_event
@@ -47,7 +51,7 @@ EXPIRY_TIMER = "admin.approval_expiry"
 OPEN = "REQUESTED"
 CLOSED_WITHOUT_ACTION = ("REJECTED", "EXPIRED", "CANCELLED")
 KINDS = ("GRANT_PLATFORM_ROLE", "REVOKE_PLATFORM_ROLE", "SWITCH_CHANGE", "FINANCIAL_EXCEPTION_RESOLVE",
-         "DEAD_LETTER_REPLAY_FINANCIAL", "AUDIT_EXPORT")
+         "DEAD_LETTER_REPLAY_FINANCIAL", "AUDIT_EXPORT", "MARKET_CHANGE", "FEE_SCHEDULE_CHANGE")
 PA, FO = PlatformRole.PLATFORM_ADMIN, PlatformRole.FINANCIAL_OPS
 
 
@@ -89,6 +93,7 @@ class ExportPayload(BaseModel):
 PAYLOADS: dict[str, type[BaseModel]] = {
     "GRANT_PLATFORM_ROLE": GrantPayload, "REVOKE_PLATFORM_ROLE": RevokePayload, "SWITCH_CHANGE": SwitchPayload,
     "FINANCIAL_EXCEPTION_RESOLVE": ResolvePayload, "DEAD_LETTER_REPLAY_FINANCIAL": ReplayPayload, "AUDIT_EXPORT": ExportPayload,
+    "MARKET_CHANGE": markets.MarketPayload, "FEE_SCHEDULE_CHANGE": escrow_facade.FeeSchedulePayload,
 }
 
 
@@ -155,6 +160,13 @@ async def _plan(session: AsyncSession, actor: Actor, kind: str, p: BaseModel) ->
         roles = await switches.check_authority(session, actor, p.key)
         label = switches.SWITCHES[p.key].label
         return _Plan(p, f"{'Pause' if p.paused else 'Switch back on'}: {label}", f"SWITCH:{p.key}", roles)
+    if isinstance(p, markets.MarketPayload):
+        await _staff(session, actor, Cap.MARKETS_REQUEST, "Only Legal or a Platform Admin can ask for a market change")
+        return _Plan(p, f"{'Open' if p.open else 'Close'} market: {markets.describe(*p.key)}", "MARKET:" + sha256_hex("|".join(p.key)),
+                     (PlatformRole.LEGAL, PlatformRole.COMPLIANCE_OFFICER))
+    if isinstance(p, escrow_facade.FeeSchedulePayload):
+        await _staff(session, actor, Cap.FEES_REQUEST, "Only Financial Operations can ask for a platform fee change")
+        return _Plan(p, escrow_facade.describe_fee_schedule(p), "FEE_SCHEDULE", (FO, PA))
     if isinstance(p, ResolvePayload):
         await _staff(session, actor, Cap.PAYMENTS_OPS, "Only Financial Operations can close a financial exception")
         await payments_facade.check_ops_resolution(session, p.itemKind, p.itemId)
@@ -235,6 +247,10 @@ async def _apply(session: AsyncSession, r: ApprovalRequest) -> dict:
     if isinstance(p, SwitchPayload):
         s = await switches.apply_switch(session, p.key, p.paused, r.justification[:500], r.requested_by)
         return {"key": s["key"], "paused": s["paused"]}
+    if isinstance(p, markets.MarketPayload):
+        return await markets.apply_rule(session, p, r.requested_by, r.decided_by)
+    if isinstance(p, escrow_facade.FeeSchedulePayload):
+        return await escrow_facade.publish_fee_schedule(session, p, r.requested_by, r.decided_by)
     if isinstance(p, ResolvePayload):
         await payments_facade.apply_ops_resolution(session, p.itemKind, p.itemId, p.outcome, p.note, r.requested_by, r.decided_by)
         return {"itemKind": p.itemKind, "itemId": str(p.itemId), "outcome": p.outcome}

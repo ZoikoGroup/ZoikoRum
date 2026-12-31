@@ -15,6 +15,8 @@ from pathlib import Path
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
+from zoikorum.shared.currencies import money_text
+
 FONTS = Path(__file__).resolve().parent / "fonts"
 INK, MUTED, RULE, BRAND = (17, 24, 39), (100, 116, 139), (226, 232, 240), (15, 118, 110)
 
@@ -125,4 +127,4 @@ def render(doc: PdfDocument) -> bytes:
 
 
 def money(amount_minor: int, currency: str) -> str:
-    return f"{currency} {amount_minor / 100:,.2f}"
+    return money_text(amount_minor, currency)

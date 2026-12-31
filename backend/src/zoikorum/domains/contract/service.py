@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,9 +38,10 @@ from zoikorum.domains.escrow import facade as escrow_facade
 from zoikorum.domains.firm import facade as firm_facade
 from zoikorum.domains.identity import facade as identity_facade
 from zoikorum.domains.professional import facade as professional_facade
-from zoikorum.shared import clock, pdf
+from zoikorum.shared import clock, deadlines, pdf
 from zoikorum.shared.auth import Actor, OrgRole
 from zoikorum.shared.capabilities import Cap
+from zoikorum.shared.currencies import money_text
 from zoikorum.shared.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from zoikorum.shared.event_catalog import E
 from zoikorum.shared.events import record_audit, record_event
@@ -88,8 +89,26 @@ def _hash(terms: dict) -> str:
     return hashlib.sha256(json.dumps(terms, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+def _due(c: Contract, start: datetime, days: int) -> datetime:
+    """When a limit of ``days`` days ends, by the contract's own time zone."""
+    return deadlines.days_after(start, days, c.terms.get("timeZone"))
+
+
+def _record_deadline(session: AsyncSession, c: Contract, what: str, start: datetime, days: int, due: datetime, **details) -> None:
+    """Why a deadline falls when it does: the rule, the zone, the UTC moment and what both sides are shown."""
+    zone = c.terms.get("timeZone")
+    record_audit(session, "contract.deadline.set", object_type="Contract", object_id=c.id, tenant_id=c.organization_id,
+                 policy_version=c.policy_version_label,
+                 details={"deadline": what, "startedAt": start.isoformat(), "days": days, "timeZone": zone or "UTC", "dueAt": due.isoformat(),
+                          "dueLocal": deadlines.local_text(due, zone), "rule": "END_OF_LOCAL_DAY" if zone else "24_HOUR_DAYS", **details})
+
+
+def _on_time(c: Contract, m: Milestone) -> bool:
+    return m.due_date is None or (m.submitted_at is not None and deadlines.local_date(m.submitted_at, c.terms.get("timeZone")) <= m.due_date)
+
+
 def _money(minor: int, currency: str) -> str:
-    return f"{currency} {minor / 100:,.2f}"
+    return money_text(minor, currency)
 
 
 def _evt(session: AsyncSession, event_type: str, c: Contract, **payload) -> None:
@@ -453,6 +472,15 @@ def _buyer_line(buyer: dict) -> str:
     return f"Buyer: {e['legalName']} ({details}), part of {buyer['name']}, represented by {buyer['signatory']}."
 
 
+def _fee_line(fee: dict) -> str:
+    rate = f"{escrow_facade.fee_percent(int(fee['rateBps']))} (fee schedule version {fee['version']})"
+    if fee["payer"] == "BUYER":
+        return (f"Platform fee: the buyer pays Zoikorum {rate} on top of each milestone, when it is funded. The professional receives the "
+                "full milestone price. If work is refunded, the platform fee on the refunded part is returned with it.")
+    return (f"Platform fee: Zoikorum keeps {rate} of each amount released to the professional. The buyer pays no platform fee on top of the "
+            "milestone price.")
+
+
 def render_document(c: Contract, milestones: list[Milestone]) -> str:
     """Plain-language agreement from the accepted terms and the platform template (Agreement Finalization s.10)."""
     t, p = c.terms, c.parties
@@ -497,10 +525,14 @@ def render_document(c: Contract, milestones: list[Milestone]) -> str:
         "7. PAYMENT PROTECTION",
         "Each milestone is funded into escrow before work on it starts. Funds are released to the professional only after the "
         "buyer accepts the milestone. No work is required on an unfunded milestone.",
+        *([_fee_line(t["fee"])] if t.get("fee") else []),
         "",
         "8. DELIVERY AND ACCEPTANCE",
         f"The professional submits each milestone for review. The buyer reviews against the acceptance criteria within {window} days "
         "and either accepts or requests a revision with reasons.",
+        *([f"Time limits: days are calendar days in the buyer's time zone when this agreement was made ({c.terms['timeZone']}). A limit ends at "
+           "23:59:59 there on its last day, also when the clocks change. Work is on time if it is submitted by the end of its due date there."]
+          if c.terms.get("timeZone") else []),
         "",
         "9. CHANGES",
         "Scope, price or timeline changes require a change order accepted by both parties. Each accepted change creates a new "
@@ -553,6 +585,7 @@ async def generate_from_proposal(session: AsyncSession, payload: dict) -> None:
     pro = await professional_facade.get_professional(session, pro_id)
     firm = await firm_facade.get_firm(session, pro.firm_id) if pro and pro.firm_id else None
     now = clock.now()
+    sign_days = terms.get("policySettings", {}).get("signatureDeadlineDays", get_settings().signature_deadline_days)
     c = Contract(
         reference=f"ZK-ENG-{uuid.uuid4().hex[:8].upper()}", proposal_id=proposal_id, request_id=uuid.UUID(str(payload["requestId"])),
         organization_id=org_id, buyer_identity_id=buyer_id, professional_id=pro_id, firm_id=firm.id if firm else None,
@@ -567,7 +600,7 @@ async def generate_from_proposal(session: AsyncSession, payload: dict) -> None:
         nda_required=bool(payload.get("ndaRequired")), document="", document_sha256="",
         policy_version_label=payload.get("policyVersionLabel") or "platform-default@1",
         policy_version_id=uuid.UUID(str(payload["policyVersionId"])) if payload.get("policyVersionId") else None,
-        signature_deadline=now + timedelta(days=terms.get("policySettings", {}).get("signatureDeadlineDays", get_settings().signature_deadline_days)),
+        signature_deadline=deadlines.days_after(now, sign_days, terms.get("timeZone")),
     )
     session.add(c)
     await session.flush()
@@ -586,6 +619,7 @@ async def generate_from_proposal(session: AsyncSession, payload: dict) -> None:
     for m in milestones:
         _evt(session, E.MILESTONE_CREATED, c, milestoneId=m.id, sequence=m.sequence, amountMinor=m.amount_minor, currency=m.currency, dueDate=m.due_date, title=m.title)
     await schedule_timer(session, TIMER_SIGNATURE, str(c.id), c.signature_deadline, {"contractId": str(c.id)})
+    _record_deadline(session, c, "SIGNATURE", now, sign_days, c.signature_deadline)
 
 
 async def signature_deadline_passed(session: AsyncSession, payload: dict) -> None:
@@ -597,7 +631,7 @@ async def signature_deadline_passed(session: AsyncSession, payload: dict) -> Non
     _evt(session, E.SIGNATURE_DEADLINE_ESCALATED, c, waitingFor=sorted({"BUYER", "PROFESSIONAL"} - signed))
     if c.activated_at is None:  # a new agreement (not an amendment): it lapses if it is still unsigned a period later
         await schedule_timer(session, TIMER_SIGNATURE_EXPIRY, str(c.id),
-                             clock.now() + timedelta(days=get_settings().signature_deadline_days), {"contractId": str(c.id)})
+                             _due(c, clock.now(), get_settings().signature_deadline_days), {"contractId": str(c.id)})
 
 
 async def signature_expired(session: AsyncSession, payload: dict) -> None:
@@ -725,6 +759,7 @@ async def _out(session: AsyncSession, actor: Actor, c: Contract, viewer: str) ->
     p = c.parties
     firm_line = f"Practising with {p['professional']['firm']}" if p["professional"].get("firm") else "Independent professional"
     accepted = sum(m.amount_minor for m in ms if m.status == "ACCEPTED")
+    challenge_days = int(c.terms.get("policySettings", {}).get("challengeWindowDays") or 0)
     can_end_now, can_request_end, termination = await _termination_view(session, actor, c, viewer)
     return ContractOut(
         id=c.id, reference=c.reference, proposalId=c.proposal_id, requestId=c.request_id, organizationId=c.organization_id,
@@ -761,7 +796,8 @@ async def _out(session: AsyncSession, actor: Actor, c: Contract, viewer: str) ->
             amount=MoneyDTO(amountMinor=m.amount_minor, currency=m.currency), dueDate=m.due_date, deliverableKeys=m.deliverable_keys,
             status=m.status, startedAt=m.started_at, submittedAt=m.submitted_at, acceptanceDueAt=m.acceptance_due_at,
             reviewOverdue=_review_overdue(m),
-            acceptedAt=m.accepted_at, revisionCount=m.revision_count, lastRevisionReason=m.last_revision_reason,
+            acceptedAt=m.accepted_at, challengeEndsAt=_due(c, m.accepted_at, challenge_days) if m.accepted_at and challenge_days else None,
+            revisionCount=m.revision_count, lastRevisionReason=m.last_revision_reason,
             partialOffer=PartialOfferOut(amount=MoneyDTO(amountMinor=m.partial_offer_minor, currency=m.currency),
                                          refund=MoneyDTO(amountMinor=m.amount_minor - m.partial_offer_minor, currency=m.currency),
                                          reason=m.partial_offer_reason or "", offeredAt=m.partial_offered_at)
@@ -937,7 +973,8 @@ async def decide_change_order(
             amount=c.total_minor + (int(change.delta.get("totalDeltaMinor", 0)) if change.change_type == "PRICING_CHANGE" else 0),
             currency=c.currency, engagement_type=c.engagement_type,
             pinned_version_id=c.policy_version_id, platform_default_pinned=c.policy_version_id is None,
-            extra={"contract.termsHash": c.terms_hash, "contract.version": c.contract_version}))
+            extra={"contract.termsHash": c.terms_hash, "contract.version": c.contract_version,
+                   **await proposal_facade.market_facts(session, c.request_id)}))
     now = clock.now()
     change.decided_by_identity_id = actor.identity_id
     change.decided_at = now
@@ -965,14 +1002,14 @@ async def decide_change_order(
          contractVersion=c.contract_version, awaitingSignatures=material or unsigned)
     if unsigned:
         change.applied_version = c.contract_version  # both sign this version (signatures on the earlier one no longer count)
-        c.signature_deadline = now + timedelta(days=get_settings().signature_deadline_days)
+        c.signature_deadline = _due(c, now, get_settings().signature_deadline_days)
         await cancel_timer(session, TIMER_SIGNATURE, str(c.id))
         await schedule_timer(session, TIMER_SIGNATURE, str(c.id), c.signature_deadline, {"contractId": str(c.id)})
     elif material:
         CONTRACT_STATES.assert_can(c.status, "PENDING_SIGNATURE")
         c.status = "PENDING_SIGNATURE"
         c.pending_change_order_id = change.id
-        c.signature_deadline = now + timedelta(days=get_settings().signature_deadline_days)
+        c.signature_deadline = _due(c, now, get_settings().signature_deadline_days)
         await cancel_timer(session, TIMER_SIGNATURE, str(c.id))
         await schedule_timer(session, TIMER_SIGNATURE, str(c.id), c.signature_deadline, {"contractId": str(c.id)})
     else:
@@ -1014,7 +1051,9 @@ async def sign(session: AsyncSession, actor: Actor, contract_id: uuid.UUID, body
         subject_type="Contract", subject_id=c.id, actor_identity_id=actor.identity_id,
         amount=c.total_minor, currency=c.currency, engagement_type=c.engagement_type,
         pinned_version_id=c.policy_version_id, platform_default_pinned=c.policy_version_id is None,
-        extra={"contract.termsHash": c.terms_hash, "contract.version": c.contract_version, "contract.signerParty": viewer}))
+        extra={"contract.termsHash": c.terms_hash, "contract.version": c.contract_version, "contract.signerParty": viewer,
+               "contract.amendment": c.activated_at is not None,
+               **await proposal_facade.market_facts(session, c.request_id)}))
     now = clock.now()
     session.add(Signature(contract_id=c.id, contract_version=c.contract_version, party=viewer, signer_identity_id=actor.identity_id,
                           signer_name=who.display_name if who else "Signer", terms_hash=c.terms_hash,
@@ -1058,7 +1097,7 @@ async def _schedule_funding_reminders(session: AsyncSession, c: Contract, now: d
     for m in await _milestones(session, c.id):
         if m.due_date is None:
             continue
-        fire = datetime.combine(m.due_date, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=days)
+        fire = deadlines.start_of_day(m.due_date - timedelta(days=days), c.terms.get("timeZone"))
         if fire > now:
             await schedule_timer(session, TIMER_FUNDING_REMINDER, str(m.id), fire, {"milestoneId": str(m.id)})
 
@@ -1176,7 +1215,7 @@ async def dispute_resolved(session: AsyncSession, payload: dict) -> None:
             m.status = "IN_PROGRESS"
             days = next((a.get("extendDays") for a in payload.get("allocations", []) if str(a["milestoneId"]) == str(m.id)), None)
             if o == "EXTEND" and days:  # the decision gives more time: the milestone is due that much later
-                m.due_date = (m.due_date or now.date()) + timedelta(days=int(days))
+                m.due_date = (m.due_date or deadlines.local_date(now, c.terms.get("timeZone"))) + timedelta(days=int(days))
     for m in ms:
         if m.status == "CANCELLED" and outcomes.get(str(m.id)) == "CANCEL":
             _evt(session, E.MILESTONE_CANCELLED, c, milestoneId=m.id, reason="DISPUTE_DECISION")
@@ -1287,7 +1326,7 @@ async def _draft_out(session: AsyncSession, m: Milestone, c: Contract, d: Submis
     prev_items = _previous_items(previous)
     items = d.items if d is not None else (delivery.seed_from(prev_items) if prev_items else {})
     deliverables = _deliverables(c, m)
-    blockers, warnings = delivery.check(deliverables, items, m.due_date, clock.now().date(), prev_items)
+    blockers, warnings = delivery.check(deliverables, items, m.due_date, deadlines.local_date(clock.now(), c.terms.get("timeZone")), prev_items)
     asked: dict[str, str] = {}
     if previous is not None and m.status == "REVISION_REQUESTED":
         review = await session.scalar(select(SubmissionReview).where(SubmissionReview.submission_id == previous.id))
@@ -1400,7 +1439,7 @@ async def submit_milestone(session: AsyncSession, actor: Actor, milestone_id: uu
         if body.note.strip() or body.files:
             raise Conflict("You have a delivery in progress. Send it, or discard it first.", code="DRAFT_IN_PROGRESS")
         deliverables, prev_items = _deliverables(c, m), _previous_items(previous)
-        blockers, _ = delivery.check(deliverables, draft.items, m.due_date, now.date(), prev_items)
+        blockers, _ = delivery.check(deliverables, draft.items, m.due_date, deadlines.local_date(now, c.terms.get("timeZone")), prev_items)
         if blockers:
             raise Conflict(" · ".join(b["message"] for b in blockers), code="DELIVERY_INCOMPLETE", extra={"blockers": blockers})
         if not body.confirmed:
@@ -1420,7 +1459,9 @@ async def submit_milestone(session: AsyncSession, actor: Actor, milestone_id: uu
     await session.flush()
     MILESTONE_STATES.assert_can(m.status, "SUBMITTED")
     m.status, m.submitted_at = "SUBMITTED", now
-    m.acceptance_due_at = now + timedelta(days=c.terms.get("policySettings", {}).get("acceptanceWindowDays", get_settings().acceptance_window_days))
+    review_days = c.terms.get("policySettings", {}).get("acceptanceWindowDays", get_settings().acceptance_window_days)
+    m.acceptance_due_at = _due(c, now, review_days)
+    _record_deadline(session, c, "REVIEW", now, review_days, m.acceptance_due_at, milestoneId=str(m.id), submissionId=str(sub.id))
     _evt(session, E.MILESTONE_SUBMITTED, c, milestoneId=m.id, submissionId=sub.id, acceptanceDueAt=m.acceptance_due_at,
          revisionNumber=revision, itemCount=len(sub.items))
     # Acceptance timer (Payments & Escrow s.10). Keyed per submission, so a resubmission starts a fresh window.
@@ -1430,7 +1471,7 @@ async def submit_milestone(session: AsyncSession, actor: Actor, milestone_id: uu
     await schedule_timer(session, TIMER_REVIEW_DUE, str(sub.id), m.acceptance_due_at, timer)
     auto_days = c.terms.get("policySettings", {}).get("autoAcceptAfterDays")
     if auto_days:
-        await schedule_timer(session, TIMER_AUTO_ACCEPT, str(sub.id), now + timedelta(days=auto_days), timer)
+        await schedule_timer(session, TIMER_AUTO_ACCEPT, str(sub.id), _due(c, now, auto_days), timer)
     await session.flush()
     return await _out(session, actor, c, viewer)
 
@@ -1475,7 +1516,7 @@ async def policy_auto_accept(session, payload):
     if c.status != "ACTIVE" or m.status != "SUBMITTED":
         return
     auto_days = c.terms.get("policySettings", {}).get("autoAcceptAfterDays")
-    if not auto_days or not m.submitted_at or m.submitted_at + timedelta(days=auto_days) > clock.now():
+    if not auto_days or not m.submitted_at or _due(c, m.submitted_at, auto_days) > clock.now():
         return
     if m.partial_offer_minor is not None:  # the buyer offered to accept part of it: wait for that answer, then try again
         await schedule_timer(session, TIMER_AUTO_ACCEPT, f"{payload['submissionId']}:{clock.now().date().isoformat()}",
@@ -1495,7 +1536,7 @@ async def policy_auto_accept(session, payload):
         return
     m.status, m.accepted_at = "ACCEPTED", clock.now()
     _evt(session, E.MILESTONE_ACCEPTED, c, milestoneId=m.id, amountMinor=m.amount_minor, currency=m.currency,
-        acceptedBy=None, onTime=m.due_date is None or m.submitted_at.date() <= m.due_date, auto=True)
+        acceptedBy=None, onTime=_on_time(c, m), auto=True)
     await session.flush()
     if all(x.status in ("ACCEPTED", "CANCELLED") for x in await _milestones(session, c.id)):
         CONTRACT_STATES.assert_can(c.status, "COMPLETED")
@@ -1519,7 +1560,7 @@ async def _accept(session: AsyncSession, m: Milestone, c: Contract, accepted_by:
     m.partial_offer_minor = m.partial_offer_reason = m.partial_offered_at = None
     extra = {"releaseMinor": release_minor} if release_minor is not None else {}
     _evt(session, E.MILESTONE_ACCEPTED, c, milestoneId=m.id, amountMinor=m.amount_minor, currency=m.currency, acceptedBy=accepted_by,
-         onTime=m.due_date is None or (m.submitted_at is not None and m.submitted_at.date() <= m.due_date), auto=False, **extra)
+         onTime=_on_time(c, m), auto=False, **extra)
     await session.flush()
     if all(x.status in ("ACCEPTED", "CANCELLED") for x in await _milestones(session, c.id)):  # cancelled retainer cycles do not hold it open
         CONTRACT_STATES.assert_can(c.status, "COMPLETED")
@@ -1528,11 +1569,24 @@ async def _accept(session: AsyncSession, m: Milestone, c: Contract, accepted_by:
         await session.flush()
 
 
-async def accept_milestone(session: AsyncSession, actor: Actor, milestone_id: uuid.UUID) -> ContractOut:
+async def _require_seen_delivery(session: AsyncSession, m: Milestone, submission_id: uuid.UUID | None) -> None:
+    """A decision applies only to the delivery the buyer had open: if a newer one arrived since, nothing is decided.
+    Without the id the decision goes ahead (older clients)."""
+    if submission_id is None:
+        return
+    latest = await _latest_submission(session, m.id)
+    if latest is None or latest.id != submission_id:
+        raise Conflict("The professional sent a newer delivery. Reload the page and review it before you decide.",
+                       code="SUBMISSION_CHANGED")
+
+
+async def accept_milestone(session: AsyncSession, actor: Actor, milestone_id: uuid.UUID,
+                           submission_id: uuid.UUID | None = None) -> ContractOut:
     m, c, viewer = await _milestone_ctx(session, actor, milestone_id)
     await _require_decider(session, actor, c, viewer)
     if m.status != "SUBMITTED":
         raise Conflict("Only submitted work can be accepted", code="MILESTONE_NOT_SUBMITTED")
+    await _require_seen_delivery(session, m, submission_id)
     await _accept_as_buyer(session, actor, m, c)
     return await _out(session, actor, c, viewer)
 
@@ -1555,6 +1609,7 @@ async def offer_partial_acceptance(session: AsyncSession, actor: Actor, mileston
     await _require_decider(session, actor, c, viewer)
     if m.status != "SUBMITTED":
         raise Conflict("Only submitted work can be accepted", code="MILESTONE_NOT_SUBMITTED")
+    await _require_seen_delivery(session, m, body.submissionId)
     if body.amountMinor >= m.amount_minor:
         raise ValidationFailed("A partial acceptance must be less than the milestone amount; use Accept for the full amount",
                                code="NOT_PARTIAL")
@@ -1587,6 +1642,7 @@ async def request_revision(session: AsyncSession, actor: Actor, milestone_id: uu
     await _require_decider(session, actor, c, viewer)
     if m.status != "SUBMITTED":
         raise Conflict("Only submitted work can be sent back for revision", code="MILESTONE_NOT_SUBMITTED")
+    await _require_seen_delivery(session, m, body.submissionId)
     await _send_back(session, m, c, body.reason.strip())
     return await _out(session, actor, c, viewer)
 
@@ -1610,6 +1666,7 @@ async def review_submission(session: AsyncSession, actor: Actor, milestone_id: u
     sub = await _latest_submission(session, m.id)
     if sub is None:
         raise Conflict("Nothing has been delivered yet", code="MILESTONE_NOT_SUBMITTED")
+    await _require_seen_delivery(session, m, body.submissionId)
     titles = {i["deliverableKey"]: i["title"] for i in sub.items} or {d["key"]: d["title"] for d in _deliverables(c, m)}
     given = [v.deliverableKey for v in body.verdicts]
     if sorted(given) != sorted(titles) or len(set(given)) != len(given):
@@ -1829,11 +1886,13 @@ WHAT_NEXT = ("Money held in escrow stays protected: nothing is released without 
              "dispute about delivered work, or end the engagement by agreement from the engagement page.")
 
 
-async def tell_buyers(session: AsyncSession, professional_id: uuid.UUID, change: str, message: str) -> int:
-    """One notice per open engagement of this professional, to the buyer organisation only."""
-    contracts = (await session.scalars(select(Contract).where(
-        Contract.professional_id == professional_id,
-        Contract.status.in_(("PENDING_SIGNATURE", "ACTIVE", "DISPUTED"))))).all()
+async def tell_buyers(session: AsyncSession, professional_id: uuid.UUID, change: str, message: str,
+                      firm_id: uuid.UUID | None = None) -> int:
+    """One notice per open engagement of this professional (with ``firm_id``: only those agreed while practising with that
+    firm), to the buyer organisation only."""
+    stmt = select(Contract).where(Contract.professional_id == professional_id,
+                                  Contract.status.in_(("PENDING_SIGNATURE", "ACTIVE", "DISPUTED")))
+    contracts = (await session.scalars(stmt.where(Contract.firm_id == firm_id) if firm_id else stmt)).all()
     for c in contracts:
         _evt(session, E.CONTRACT_PROFESSIONAL_STATUS_CHANGED, c, change=change, message=message, buyersOnly=True)
     return len(contracts)
@@ -1872,6 +1931,21 @@ async def professional_check_lapsed(session: AsyncSession, payload: dict, expire
     await tell_buyers(session, pro.id, "CHECK_EXPIRED" if expired else "CHECK_REVOKED",
                       f"{pro.display_name}'s {what}{label} {how}. Check whether your engagement or your organisation's "
                       f"policy needs it before more work is delivered. {WHAT_NEXT}")
+
+
+async def professional_left_firm(session: AsyncSession, payload: dict) -> None:
+    """The professional stopped practising with the firm named in the agreement (removed, left or moved to another firm).
+    The engagement stays with them; the buyer, who may have chosen them for the firm, is told."""
+    if "firm" not in (payload.get("changes") or []) or not payload.get("previousFirmId"):
+        return
+    pro = await professional_facade.get_professional(session, uuid.UUID(str(payload["professionalId"])))
+    firm = await firm_facade.get_firm(session, uuid.UUID(str(payload["previousFirmId"])))
+    if pro is None or firm is None:
+        return
+    await tell_buyers(session, pro.id, "LEFT_FIRM",
+                      f"{pro.display_name} no longer practises with {firm.trading_name or firm.legal_name}. Your engagement stays "
+                      f"with {pro.display_name}. If you rely on the firm, for example on its insurance or licence, check this "
+                      f"before more work is delivered. {WHAT_NEXT}", firm_id=firm.id)
 
 
 # ---- Engagement record: activity, files, evidence pack -------------------------------------------------------------

@@ -21,6 +21,7 @@ from zoikorum.domains.admin import facade as admin_facade
 from zoikorum.domains.buyer import facade as buyer_facade
 from zoikorum.domains.contract import facade as contract_facade
 from zoikorum.domains.policy import facade as policy_facade
+from zoikorum.domains.escrow import fees
 from zoikorum.domains.escrow.models import Allocation, EscrowAccount, Funding, LedgerEntry, Release
 from zoikorum.domains.escrow.schemas import (
     AdminEscrowBucketOut, AdminEscrowRowOut, AdminEscrowSummaryOut, AllocationOut, BulkFundIn, EscrowOut, FundingOut, FundIn,
@@ -28,15 +29,16 @@ from zoikorum.domains.escrow.schemas import (
 )
 from zoikorum.domains.identity import facade as identity_facade
 from zoikorum.domains.professional import facade as professional_facade
+from zoikorum.domains.proposal import facade as proposal_facade
 from zoikorum.domains.verification import facade as verification_facade
-from zoikorum.shared import clock, fx, pdf
+from zoikorum.shared import clock, deadlines, fx, pdf
 from zoikorum.shared.auth import Actor, OrgRole
 from zoikorum.shared.capabilities import Cap
 from zoikorum.shared.errors import ValidationFailed, Conflict, DomainError, Forbidden, NotFound, PolicyBlocked
 from zoikorum.shared.event_catalog import E
 from zoikorum.shared.events import record_audit, record_event
 from zoikorum.shared.http import page_of, paginate
-from zoikorum.shared.money import Money, MoneyDTO
+from zoikorum.shared.money import MoneyDTO
 from zoikorum.shared.relay import schedule_timer
 from zoikorum.shared.state_machine import StateMachine
 
@@ -67,6 +69,52 @@ def _m(minor: int, ccy: str) -> MoneyDTO:
 def _fee_bps(a: EscrowAccount) -> int:
     """The fee agreed when this engagement started (accounts opened before it was recorded use today's)."""
     return a.fee_bps if a.fee_bps is not None else get_settings().platform_fee_bps
+
+
+def _buyer_fee(a: EscrowAccount, x: Allocation) -> int:
+    """What the buyer pays on top of this milestone (zero when the professional pays the fee)."""
+    return fees.fee_on(x.amount_minor, a.currency, _fee_bps(a)) if a.fee_payer == fees.BUYER else 0
+
+
+def _settle(a: EscrowAccount, x: Allocation, gross: int, refund: int, released: str, refunded: str) -> tuple[Release | None, int, list]:
+    """Splits a funded milestone: ``gross`` for the professional, ``refund`` for the buyer. The fee is charged once, on the
+    released part only: taken from the professional, or kept from what the buyer paid on top, whose rest goes back with the
+    refund. Returns the release, everything returned to the buyer, and the ledger lines; updates the balances."""
+    bps, on_top = _fee_bps(a), a.fee_payer == fees.BUYER
+    fee = fees.fee_on(gross, a.currency, bps)
+    net, fee_back = (gross, x.buyer_fee_minor - fee) if on_top else (gross - fee, 0)
+    if fee_back < 0:
+        raise ValueError(f"The buyer paid less platform fee than milestone {x.milestone_id} owes")
+    returned = refund + fee_back
+    label = f"M{x.sequence}: platform fee {bps / 100:.2f}%"
+    lines: list[tuple[str, str, int, int, str]] = []
+    if gross:
+        lines += [("ESCROW_RELEASE", "ESCROW_HELD", gross, 0, f"M{x.sequence}{released}"),
+                  ("ESCROW_RELEASE", "PRO_PAYABLE", 0, net, f"M{x.sequence}: payable to professional")]
+    if fee:
+        if on_top:
+            lines.append(("PLATFORM_FEE", "BUYER_FEE_HELD", fee, 0, f"{label} paid by the buyer"))
+        lines.append(("PLATFORM_FEE", "PLATFORM_REVENUE", 0, fee, label))
+    if refund:
+        lines.append(("REFUND", "ESCROW_HELD", refund, 0, f"M{x.sequence}: {refunded}"))
+    if fee_back:
+        lines.append(("REFUND", "BUYER_FEE_HELD", fee_back, 0, f"M{x.sequence}: platform fee returned with the refund"))
+    if returned:
+        lines.append(("REFUND", "BUYER_REFUND_PAYABLE", 0, returned, f"M{x.sequence}: refund payable to buyer"))
+    release = Release(account_id=a.id, milestone_id=x.milestone_id, gross_minor=gross, fee_minor=0 if on_top else fee, net_minor=net,
+                      fee_payer=a.fee_payer, buyer_fee_minor=fee if on_top else 0, currency=a.currency, fee_bps=bps) if gross else None
+    x.released_minor, x.fee_minor, x.refunded_minor = net if gross else 0, fee, refund
+    a.held_minor -= gross + refund
+    a.fee_held_minor -= x.buyer_fee_minor
+    a.released_minor += x.released_minor
+    a.fees_minor += fee
+    a.refunded_minor += refund
+    return release, returned, lines
+
+
+def _released_evt(session: AsyncSession, a: EscrowAccount, r: Release, **extra) -> None:
+    _evt(session, E.ESCROW_RELEASED, a, milestoneId=r.milestone_id, professionalId=a.professional_id, grossMinor=r.gross_minor,
+         feeMinor=r.fee_minor, netMinor=r.net_minor, buyerFeeMinor=r.buyer_fee_minor, feeQuoteId=a.fee_quote_id, currency=a.currency, releaseId=r.id, **extra)
 
 
 FUNDABLE_CONTRACT = "ACTIVE"
@@ -152,14 +200,16 @@ async def _out(session: AsyncSession, actor: Actor, a: EscrowAccount, viewer: st
         buyerScreening=await buyer_screening(session, a.organization_id) if viewer == "BUYER" else None,
         id=a.id, contractId=a.contract_id, status=a.status, currency=ccy, total=_m(a.total_minor, ccy), funded=_m(a.funded_minor, ccy),
         held=_m(a.held_minor, ccy), released=_m(a.released_minor, ccy), fees=_m(a.fees_minor, ccy), refunded=_m(a.refunded_minor, ccy),
-        unfunded=_m(unfunded, ccy), feeBps=_fee_bps(a),
+        unfunded=_m(unfunded, ccy), feeBps=_fee_bps(a), feePayer=a.fee_payer,
         allocations=[AllocationOut(milestoneId=x.milestone_id, sequence=x.sequence, title=x.title, amount=_m(x.amount_minor, ccy), state=x.state,
-                                   released=_m(x.released_minor, ccy), fee=_m(x.fee_minor, ccy), fundedAt=x.funded_at, releasedAt=x.released_at,
+                                   released=_m(x.released_minor, ccy), fee=_m(x.fee_minor, ccy),
+                                   buyerFee=_m(x.buyer_fee_minor or _buyer_fee(a, x), ccy), fundedAt=x.funded_at, releasedAt=x.released_at,
                                    releaseReference=f"ZK-REL-{releases[x.milestone_id].hex[:8].upper()}" if x.milestone_id in releases else None,
                                    releaseId=releases.get(x.milestone_id),
                                    releaseApprovalDueAt=x.release_approval_due_at if x.state == "RELEASE_PENDING_APPROVAL" else None)
                      for x in allocs],
-        fundings=[FundingOut(id=f.id, amount=_m(f.amount_minor, f.currency), milestoneIds=[uuid.UUID(str(i)) for i in f.milestone_ids],
+        fundings=[FundingOut(id=f.id, amount=_m(f.amount_minor, f.currency), fee=_m(f.fee_minor, f.currency),
+                             milestoneIds=[uuid.UUID(str(i)) for i in f.milestone_ids],
                              status=f.status, failureMessage=f.failure_message, createdAt=f.created_at, capturedAt=f.captured_at)
                   for f in fundings],
         viewerRole=viewer, canFund=can_fund,
@@ -173,9 +223,14 @@ async def open_account(session: AsyncSession, payload: dict) -> None:
     contract_id = uuid.UUID(str(payload["contractId"]))
     if await session.scalar(select(EscrowAccount.id).where(EscrowAccount.contract_id == contract_id)):
         return
+    agreed = await contract_facade.fee_terms(session, contract_id)  # signed with a fee schedule; otherwise the earlier rule
     a = EscrowAccount(contract_id=contract_id, organization_id=uuid.UUID(str(payload["organizationId"])),
                       professional_id=uuid.UUID(str(payload["professionalId"])), currency=payload["currency"],
-                      total_minor=int(payload["totalMinor"]), status="UNFUNDED", fee_bps=get_settings().platform_fee_bps)
+                      total_minor=int(payload["totalMinor"]), status="UNFUNDED",
+                      fee_bps=int(agreed["rateBps"]) if agreed else get_settings().platform_fee_bps,
+                      fee_payer=agreed["payer"] if agreed else fees.PROFESSIONAL,
+                      fee_schedule_id=uuid.UUID(agreed["scheduleId"]) if agreed else None,
+                      fee_quote_id=uuid.UUID(agreed["quoteId"]) if agreed else None)
     session.add(a)
     await session.flush()
     session.add_all([Allocation(account_id=a.id, milestone_id=uuid.UUID(str(m["milestoneId"])), sequence=m["sequence"], title=m["title"],
@@ -384,22 +439,32 @@ async def release_receipt_pdf(session: AsyncSession, actor: Actor, release_id: u
     pro = await professional_facade.get_professional(session, a.professional_id)
     reference = f"ZK-REL-{r.id.hex[:8].upper()}"
     refund = x.refunded_minor if x else 0
-    content = json.dumps({"releaseId": str(r.id), "milestoneId": str(r.milestone_id), "grossMinor": r.gross_minor, "feeMinor": r.fee_minor,
+    on_top = r.fee_payer == fees.BUYER
+    fee_back = x.buyer_fee_minor - r.buyer_fee_minor if x and on_top else 0
+    content = json.dumps({**({"buyerFeeMinor": r.buyer_fee_minor} if on_top else {}),
+                          **({"feeQuoteId": str(a.fee_quote_id)} if a.fee_quote_id else {}), "releaseId": str(r.id), "milestoneId": str(r.milestone_id), "grossMinor": r.gross_minor, "feeMinor": r.fee_minor,
                           "netMinor": r.net_minor, "refundMinor": refund, "currency": r.currency, "feeBps": r.fee_bps,
                           "releasedAt": r.created_at.isoformat()}, sort_keys=True, separators=(",", ":"))
     fingerprint = hashlib.sha256(content.encode()).hexdigest()
     entity = (contract.buyer_legal_entity or {}).get("legalName") if contract else None
-    amounts = [("Released from escrow for accepted work", pdf.money(r.gross_minor, r.currency)),
-               (f"Zoikorum platform fee {r.fee_bps / 100:.2f}%", "- " + pdf.money(r.fee_minor, r.currency))]
+    amounts = [("Released from escrow for accepted work", pdf.money(r.gross_minor, r.currency))]
+    if not on_top:
+        amounts.append((f"Zoikorum platform fee {r.fee_bps / 100:.2f}%", "- " + pdf.money(r.fee_minor, r.currency)))
     sections = [pdf.Section("Parties", rows=[("Buyer", entity or (org.name if org else "—")),
                                              ("Professional", pro.display_name if pro else "—")]),
                 pdf.Section("Work", rows=[("Engagement", contract.reference if contract else "—"),
                                           ("Milestone", f"M{x.sequence} {x.title}" if x else "—"),
-                                          ("Released", r.created_at.strftime("%d %b %Y %H:%M UTC"))]),
+                                          ("Released", r.created_at.strftime("%d %b %Y %H:%M UTC"))]
+                            + ([("Fee reference", fees.reference(a.fee_quote_id))] if a.fee_quote_id else [])),
                 pdf.Section("Amounts", table=amounts, total=("Net to the professional", pdf.money(r.net_minor, r.currency)))]
+    if on_top:
+        sections.append(pdf.Section("Platform fee", rows=[(f"Zoikorum platform fee {r.fee_bps / 100:.2f}%, paid by the buyer on top",
+                                                           pdf.money(r.buyer_fee_minor, r.currency))]))
     if refund:
-        sections.append(pdf.Section("Returned to the buyer", rows=[("Not released (agreed partial acceptance or decision)",
-                                                                    pdf.money(refund, r.currency))]))
+        back = [("Not released (agreed partial acceptance or decision)", pdf.money(refund, r.currency))]
+        if fee_back:
+            back.append(("Platform fee on that part", pdf.money(fee_back, r.currency)))
+        sections.append(pdf.Section("Returned to the buyer", rows=back))
     sections.append(pdf.Section(text="The buyer paid this milestone into escrow before work started. It was released only after "
                                      "the work was accepted (or as a dispute decision directed). Zoikorum provides the "
                                      "marketplace and payment protection; the services were provided by the professional."))
@@ -478,15 +543,17 @@ async def _fund_for(session: AsyncSession, identity_id: uuid.UUID, a: EscrowAcco
         amount=amount, currency=a.currency, pinned_version_id=contract.policy_version_id,
         platform_default_pinned=contract.policy_version_id is None,
         extra={"contract.termsHash": contract.terms_hash, "contract.version": contract.contract_version,
+            **await proposal_facade.market_facts(session, contract.request_id),
             "funding.milestoneIds": sorted(str(x.milestone_id) for x in wanted)}))
     f = Funding(account_id=a.id, organization_id=a.organization_id, requested_by=identity_id,
-                milestone_ids=[str(x.milestone_id) for x in wanted], amount_minor=amount, currency=a.currency, status="REQUESTED")
+                milestone_ids=[str(x.milestone_id) for x in wanted], amount_minor=amount,
+                fee_minor=sum(_buyer_fee(a, x) for x in wanted), currency=a.currency, status="REQUESTED")
     session.add(f)
     await session.flush()
     for x in wanted:
         ALLOCATION_STATES.assert_can(x.state, "FUNDING")
         x.state, x.funding_id = "FUNDING", f.id
-    _evt(session, E.ESCROW_FUNDING_REQUESTED, a, fundingId=f.id, amountMinor=amount, currency=a.currency,
+    _evt(session, E.ESCROW_FUNDING_REQUESTED, a, fundingId=f.id, amountMinor=amount + f.fee_minor, feeMinor=f.fee_minor, feeQuoteId=a.fee_quote_id, currency=a.currency,
          milestoneIds=[x.milestone_id for x in wanted], paymentMethodToken=body.paymentMethodToken)
     await schedule_timer(session, TIMER_FUNDING_CHECK, str(f.id), clock.now() + FUNDING_CHECK_AFTER, {"fundingId": str(f.id)})
     await session.flush()
@@ -498,36 +565,39 @@ async def payment_captured(session: AsyncSession, payload: dict) -> None:
     if f is None or f.status not in ("REQUESTED", "FAILED"):
         return
     a = await _account(session, f.account_id, lock=True)
-    if int(payload["amountMinor"]) != f.amount_minor or payload["currency"] != f.currency:
+    paid = f.amount_minor + f.fee_minor  # the work, and the platform fee when the buyer pays it
+    if int(payload["amountMinor"]) != paid or payload["currency"] != f.currency:
         raise ValueError(f"Captured amount does not match funding {f.id}")
     if f.status == "FAILED":  # given up (e.g. the hourly check) but the buyer paid after all: hold it and give it back
         _post(session, a, "FUNDING", f.id, [
-            ("BUYER_FUNDING", "BUYER_CLEARING", f.amount_minor, 0, "Payment captured after the funding was given up"),
-            ("ESCROW_HOLD", "ESCROW_HELD", 0, f.amount_minor, "Held only until it is returned")])
+            ("BUYER_FUNDING", "BUYER_CLEARING", paid, 0, "Payment captured after the funding was given up"),
+            ("ESCROW_HOLD", "ESCROW_HELD", 0, paid, "Held only until it is returned")])
         refund_id = uuid.uuid4()
         _post(session, a, "REFUND", refund_id, [
-            ("REFUND", "ESCROW_HELD", f.amount_minor, 0, "Late payment returned to the buyer"),
-            ("REFUND", "BUYER_REFUND_PAYABLE", 0, f.amount_minor, "Refund payable to buyer")])
+            ("REFUND", "ESCROW_HELD", paid, 0, "Late payment returned to the buyer"),
+            ("REFUND", "BUYER_REFUND_PAYABLE", 0, paid, "Refund payable to buyer")])
         f.status, f.captured_at = "REFUNDED", clock.now()
         a.refunded_minor += f.amount_minor
-        _evt(session, E.ESCROW_REFUNDED, a, milestoneId=None, amountMinor=f.amount_minor, currency=a.currency, refundId=refund_id,
+        _evt(session, E.ESCROW_REFUNDED, a, milestoneId=None, amountMinor=paid, principalMinor=f.amount_minor, currency=a.currency, refundId=refund_id,
              fundingIds=[f.id])
         return
     ids = {uuid.UUID(str(i)) for i in f.milestone_ids}
     allocs = [x for x in await _allocations(session, a.id, lock=True) if x.milestone_id in ids]
     now = clock.now()
     _post(session, a, "FUNDING", f.id, [
-        ("BUYER_FUNDING", "BUYER_CLEARING", f.amount_minor, 0, "Payment captured from buyer"),
+        ("BUYER_FUNDING", "BUYER_CLEARING", paid, 0, "Payment captured from buyer"),
         ("ESCROW_HOLD", "ESCROW_HELD", 0, f.amount_minor, "Held in escrow until acceptance"),
+        *([("PLATFORM_FEE_HOLD", "BUYER_FEE_HELD", 0, f.fee_minor, "Platform fee paid by the buyer, earned on release")] if f.fee_minor else []),
     ])
     for x in allocs:
         ALLOCATION_STATES.assert_can(x.state, "HELD")
-        x.state, x.funded_at = "HELD", now
+        x.state, x.funded_at, x.buyer_fee_minor = "HELD", now, _buyer_fee(a, x)
     f.status, f.captured_at = "CAPTURED", now
     a.funded_minor += f.amount_minor
     a.held_minor += f.amount_minor
+    a.fee_held_minor += f.fee_minor
     _evt(session, E.ESCROW_FUNDED, a, fundingId=f.id, milestoneIds=[x.milestone_id for x in allocs], amountMinor=f.amount_minor,
-         currency=f.currency)
+         feeMinor=f.fee_minor, currency=f.currency)
     # The payment can finish after the work closed (a cycle cancelled, or the engagement ended while checkout was open):
     # that money is not kept in escrow for nothing; it goes straight back to the buyer.
     contract = await contract_facade.get_contract(session, a.contract_id)
@@ -614,7 +684,7 @@ async def milestone_accepted(session: AsyncSession, payload: dict) -> None:
     # Challenge window (contract terms): accepted work stays held until it ends, so a defect found after acceptance can
     # still be disputed. The timer brings the release back here when the window is over.
     window = int((await contract_facade.policy_controls(session, a.contract_id)).get("challengeWindowDays") or 0)
-    if window and milestone.accepted_at and clock.now() < (due := milestone.accepted_at + timedelta(days=window)):
+    if window and milestone.accepted_at and clock.now() < (due := deadlines.days_after(milestone.accepted_at, window, contract.time_zone)):
         await schedule_timer(session, TIMER_RELEASE_AFTER_WINDOW, str(milestone_id), due, {"milestoneId": str(milestone_id)})
         evaluated("HELD", "CHALLENGE_WINDOW")
         return
@@ -638,36 +708,21 @@ async def milestone_accepted(session: AsyncSession, payload: dict) -> None:
             x.state = "RELEASE_PENDING_APPROVAL"
         evaluated(decision.decision, decision.first_reason.code if decision.first_reason else "POLICY")
         return
-    bps = _fee_bps(a)
     # An agreed partial acceptance releases only that part; the rest goes back to the buyer.
     gross = _accepted_gross(milestone.accepted_release_minor, x.amount_minor)
     refund = x.amount_minor - gross
-    fee = Money(gross, a.currency).percentage_bps(bps).minor
-    net = gross - fee
-    r = Release(account_id=a.id, milestone_id=milestone_id, gross_minor=gross, fee_minor=fee, net_minor=net, currency=a.currency, fee_bps=bps)
+    r, returned, lines = _settle(a, x, gross, refund, " accepted: released from escrow", "not released (partial acceptance)")
     session.add(r)
     await session.flush()
-    lines = [("ESCROW_RELEASE", "ESCROW_HELD", gross, 0, f"M{x.sequence} accepted: released from escrow"),
-             ("ESCROW_RELEASE", "PRO_PAYABLE", 0, net, f"M{x.sequence}: payable to professional")]
-    if fee:
-        lines.append(("PLATFORM_FEE", "PLATFORM_REVENUE", 0, fee, f"M{x.sequence}: platform fee {bps / 100:.2f}%"))
-    if refund:
-        lines += [("REFUND", "ESCROW_HELD", refund, 0, f"M{x.sequence}: not released (partial acceptance)"),
-                  ("REFUND", "BUYER_REFUND_PAYABLE", 0, refund, f"M{x.sequence}: refund payable to buyer")]
     _post(session, a, "RELEASE", r.id, lines, milestone_id)
     new_state = "PARTIALLY_RELEASED" if refund else "RELEASED"
     ALLOCATION_STATES.assert_can(x.state, new_state)
-    x.state, x.released_minor, x.fee_minor, x.refunded_minor, x.released_at = new_state, net, fee, refund, clock.now()
-    a.held_minor -= gross + refund
-    a.released_minor += net
-    a.fees_minor += fee
-    a.refunded_minor += refund
+    x.state, x.released_at = new_state, clock.now()
     a.status = _status(a, await _allocations(session, a.id))
     evaluated("RELEASE", "PARTIAL_ACCEPTANCE" if refund else "ACCEPTED")
-    _evt(session, E.ESCROW_RELEASED, a, milestoneId=milestone_id, professionalId=a.professional_id, grossMinor=gross, feeMinor=fee,
-         netMinor=net, currency=a.currency, releaseId=r.id)
-    if refund:
-        _evt(session, E.ESCROW_REFUNDED, a, milestoneId=milestone_id, amountMinor=refund, currency=a.currency, refundId=uuid.uuid4(),
+    _released_evt(session, a, r)
+    if returned:
+        _evt(session, E.ESCROW_REFUNDED, a, milestoneId=milestone_id, amountMinor=returned, principalMinor=refund, currency=a.currency, refundId=uuid.uuid4(),
              fundingIds=[x.funding_id] if x.funding_id else [])
 
 
@@ -751,21 +806,28 @@ async def payment_charged_back(session: AsyncSession, payload: dict) -> None:
     if f is None:
         return
     a = await _account(session, f.account_id, lock=True)
-    remaining = min(int(payload["amountMinor"]), f.amount_minor)
+    remaining = min(int(payload["amountMinor"]), f.amount_minor + f.fee_minor)
+    fee_taken = 0
     lines: list[tuple[str, str, int, int, str]] = []
     reversed_ids = []
-    leftovers: list[tuple[Allocation, int]] = []
+    leftovers: list[tuple[Allocation, int, int]] = []  # returned to the buyer in all, and the part that is not platform fee
     for x in await _allocations(session, a.id, lock=True):
         if remaining <= 0 or x.funding_id != f.id or x.state not in ("HELD", "ON_HOLD", "RELEASE_PENDING_APPROVAL"):
             continue
         take = min(x.amount_minor, remaining)
+        take_fee = min(x.buyer_fee_minor, remaining - take)
         lines += [("CHARGEBACK", "ESCROW_HELD", take, 0, f"M{x.sequence}: reversed by the card issuer"),
-                  ("CHARGEBACK", "CHARGEBACK_REVERSAL", 0, take, f"M{x.sequence}: returned to the buyer's card")]
-        if take < x.amount_minor:  # partial chargeback: the rest of this milestone's money is refunded so it can be funded afresh
-            rest = x.amount_minor - take
-            lines += [("REFUND", "ESCROW_HELD", rest, 0, f"M{x.sequence}: rest refunded after a partial chargeback"),
-                      ("REFUND", "BUYER_REFUND_PAYABLE", 0, rest, f"M{x.sequence}: refund payable to buyer")]
-            leftovers.append((x, rest))
+                  ("CHARGEBACK", "CHARGEBACK_REVERSAL", 0, take + take_fee, f"M{x.sequence}: returned to the buyer's card")]
+        if take_fee:
+            lines.append(("CHARGEBACK", "BUYER_FEE_HELD", take_fee, 0, f"M{x.sequence}: platform fee reversed by the card issuer"))
+        rest, rest_fee = x.amount_minor - take, x.buyer_fee_minor - take_fee
+        if rest + rest_fee:  # partial chargeback: the rest of this milestone's money is refunded so it can be funded afresh
+            if rest:
+                lines.append(("REFUND", "ESCROW_HELD", rest, 0, f"M{x.sequence}: rest refunded after a partial chargeback"))
+            if rest_fee:
+                lines.append(("REFUND", "BUYER_FEE_HELD", rest_fee, 0, f"M{x.sequence}: platform fee returned with the refund"))
+            lines.append(("REFUND", "BUYER_REFUND_PAYABLE", 0, rest + rest_fee, f"M{x.sequence}: refund payable to buyer"))
+            leftovers.append((x, rest + rest_fee, rest))
             a.refunded_minor += rest
         if x.state == "ON_HOLD":
             a.on_hold_minor -= x.amount_minor
@@ -773,7 +835,10 @@ async def payment_charged_back(session: AsyncSession, payload: dict) -> None:
         x.state, x.funding_id, x.funded_at = "UNFUNDED", None, None
         a.held_minor -= x.amount_minor
         a.funded_minor -= x.amount_minor
-        remaining -= take
+        a.fee_held_minor -= x.buyer_fee_minor
+        x.buyer_fee_minor = 0
+        fee_taken += take_fee
+        remaining -= take + take_fee
         reversed_ids.append(x.milestone_id)
     loss = remaining  # whatever was already released: the platform owes it back to the provider
     if loss:
@@ -782,13 +847,13 @@ async def payment_charged_back(session: AsyncSession, payload: dict) -> None:
     if not lines:
         return
     _post(session, a, "CHARGEBACK", intent_id, lines)
-    for x, rest in leftovers:
-        _evt(session, E.ESCROW_REFUNDED, a, milestoneId=x.milestone_id, amountMinor=rest, currency=a.currency, refundId=uuid.uuid4(),
+    for x, returned, rest in leftovers:
+        _evt(session, E.ESCROW_REFUNDED, a, milestoneId=x.milestone_id, amountMinor=returned, principalMinor=rest, currency=a.currency, refundId=uuid.uuid4(),
              fundingIds=[f.id])
     f.status = "REVERSED"
     a.status = _status(a, await _allocations(session, a.id))
     _evt(session, E.ESCROW_FUNDING_REVERSED, a, fundingId=f.id, milestoneIds=reversed_ids, amountMinor=int(payload["amountMinor"]),
-         lossMinor=loss, currency=a.currency, reason=payload.get("reason") or "")
+         principalMinor=int(payload["amountMinor"]) - fee_taken, lossMinor=loss, currency=a.currency, reason=payload.get("reason") or "")
 
 
 # ---- Disputes and termination -------------------------------------------------------------------------
@@ -817,26 +882,12 @@ async def dispute_initiated(session: AsyncSession, payload: dict) -> None:
          amountMinor=sum(x.amount_minor for x in frozen))
 
 
-def _decision_lines(x: Allocation, gross: int, fee: int, refund: int, bps: int) -> list[tuple[str, str, int, int, str]]:
-    lines: list[tuple[str, str, int, int, str]] = []
-    if gross:
-        lines += [("ESCROW_RELEASE", "ESCROW_HELD", gross, 0, f"M{x.sequence}: released by dispute decision"),
-                  ("ESCROW_RELEASE", "PRO_PAYABLE", 0, gross - fee, f"M{x.sequence}: payable to professional")]
-        if fee:
-            lines.append(("PLATFORM_FEE", "PLATFORM_REVENUE", 0, fee, f"M{x.sequence}: platform fee {bps / 100:.2f}%"))
-    if refund:
-        lines += [("REFUND", "ESCROW_HELD", refund, 0, f"M{x.sequence}: refunded by dispute decision"),
-                  ("REFUND", "BUYER_REFUND_PAYABLE", 0, refund, f"M{x.sequence}: refund payable to buyer")]
-    return lines
-
-
 async def dispute_resolved(session: AsyncSession, payload: dict) -> None:
     """Consumer of DISPUTE_RESOLVED: execute the decision exactly (release part, refund part, or back to held)."""
     a = await _account_for_contract(session, payload["contractId"])
     if a is None:
         return
     allocs = {x.milestone_id: x for x in await _allocations(session, a.id, lock=True)}
-    bps = _fee_bps(a)
     released = refunded = 0
     now = clock.now()
     for item in payload.get("allocations", []):
@@ -852,29 +903,20 @@ async def dispute_resolved(session: AsyncSession, payload: dict) -> None:
             x.state = "HELD"
             _evt(session, E.ESCROW_HOLD_RELEASED, a, disputeId=payload["disputeId"], milestoneIds=[x.milestone_id], amountMinor=x.amount_minor)
             continue
-        fee = Money(gross, a.currency).percentage_bps(bps).minor if gross else 0
-        ref = uuid.uuid4()
-        if gross:
-            r = Release(account_id=a.id, milestone_id=x.milestone_id, gross_minor=gross, fee_minor=fee, net_minor=gross - fee,
-                        currency=a.currency, fee_bps=bps)
+        r, returned, lines = _settle(a, x, gross, refund, ": released by dispute decision", "refunded by dispute decision")
+        if r is not None:
             session.add(r)
             await session.flush()
-            ref = r.id
-        _post(session, a, "DISPUTE_DECISION", ref, _decision_lines(x, gross, fee, refund, bps), x.milestone_id)
+        _post(session, a, "DISPUTE_DECISION", r.id if r else uuid.uuid4(), lines, x.milestone_id)
         new_state = "RELEASED" if not refund else ("REFUNDED" if not gross else "PARTIALLY_RELEASED")
         ALLOCATION_STATES.assert_can(x.state, new_state)
-        x.state, x.released_minor, x.fee_minor, x.refunded_minor, x.released_at = new_state, gross - fee, fee, refund, now
-        a.held_minor -= gross + refund
-        a.released_minor += gross - fee
-        a.fees_minor += fee
-        a.refunded_minor += refund
+        x.state, x.released_at = new_state, now
         released, refunded = released + gross, refunded + refund
-        if gross:
-            _evt(session, E.ESCROW_RELEASED, a, milestoneId=x.milestone_id, disputeId=payload["disputeId"], professionalId=a.professional_id,
-                 grossMinor=gross, feeMinor=fee, netMinor=gross - fee, currency=a.currency, releaseId=ref)
-        if refund:
-            _evt(session, E.ESCROW_REFUNDED, a, milestoneId=x.milestone_id, disputeId=payload["disputeId"], amountMinor=refund,
-                 currency=a.currency, refundId=uuid.uuid4(), fundingIds=[x.funding_id] if x.funding_id else [])
+        if r is not None:
+            _released_evt(session, a, r, disputeId=payload["disputeId"])
+        if returned:
+            _evt(session, E.ESCROW_REFUNDED, a, milestoneId=x.milestone_id, disputeId=payload["disputeId"], amountMinor=returned,
+                 principalMinor=refund, currency=a.currency, refundId=uuid.uuid4(), fundingIds=[x.funding_id] if x.funding_id else [])
     a.status = _status(a, list(allocs.values()))
     _evt(session, E.ESCROW_RESOLUTION_EXECUTED, a, disputeId=payload["disputeId"], releasedMinor=released, refundedMinor=refunded,
          currency=a.currency)
@@ -883,15 +925,12 @@ async def dispute_resolved(session: AsyncSession, payload: dict) -> None:
 def _refund(session: AsyncSession, a: EscrowAccount, x: Allocation, why: str, dispute_id=None) -> None:
     """Return one held allocation to the buyer (balanced ledger group + ESCROW_REFUNDED for payments)."""
     refund_id = uuid.uuid4()
-    _post(session, a, "REFUND", refund_id, [
-        ("REFUND", "ESCROW_HELD", x.amount_minor, 0, f"M{x.sequence}: {why}"),
-        ("REFUND", "BUYER_REFUND_PAYABLE", 0, x.amount_minor, f"M{x.sequence}: refund payable to buyer")], x.milestone_id)
+    _, returned, lines = _settle(a, x, 0, x.amount_minor, "", why)
+    _post(session, a, "REFUND", refund_id, lines, x.milestone_id)
     ALLOCATION_STATES.assert_can(x.state, "REFUNDED")
-    x.state, x.refunded_minor = "REFUNDED", x.amount_minor
-    a.held_minor -= x.amount_minor
-    a.refunded_minor += x.amount_minor
-    _evt(session, E.ESCROW_REFUNDED, a, milestoneId=x.milestone_id, disputeId=dispute_id, amountMinor=x.amount_minor,
-         currency=a.currency, refundId=refund_id, fundingIds=[x.funding_id] if x.funding_id else [])
+    x.state = "REFUNDED"
+    _evt(session, E.ESCROW_REFUNDED, a, milestoneId=x.milestone_id, disputeId=dispute_id, amountMinor=returned,
+         principalMinor=x.amount_minor, currency=a.currency, refundId=refund_id, fundingIds=[x.funding_id] if x.funding_id else [])
 
 
 async def contract_terminated(session: AsyncSession, payload: dict) -> None:

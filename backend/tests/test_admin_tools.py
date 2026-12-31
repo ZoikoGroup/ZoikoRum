@@ -20,7 +20,7 @@ async def test_ledger_verification_from_the_audit_page(client, make_user, drain,
     assert (await client.post("/v1/audit/chain/verify", headers=buyer.h)).status_code == 403
 
     async with sf() as s, s.begin():
-        await s.execute(text("SET session_replication_role = replica"))  # a DBA bypassing the append-only triggers
+        await s.execute(text("SET LOCAL session_replication_role = replica"))  # a DBA bypassing the append-only triggers
         await s.execute(text("UPDATE audit.audit_records SET details = '{\"forged\": true}' WHERE seq = 2"))
     broken = (await client.post("/v1/audit/chain/verify", headers=officer.h)).json()
     assert broken == {"valid": False, "checked": 1, "brokenAtSeq": 2}

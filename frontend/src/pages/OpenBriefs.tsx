@@ -9,7 +9,7 @@ import { PortalHeader } from '../components/portal'
 import { TrustLight } from '../components/TrustLight'
 import { ErrorAlert, Loading } from '../components/ui'
 import { countryName } from './ProfessionalPages'
-import { ISO_CURRENCIES, currencyError, keepCurrency } from '../lib/currencies'
+import { ISO_CURRENCIES, currencyError, keepCurrency, toMinor } from '../lib/currencies'
 
 /* Open briefs: the buyer describes a need once, professionals in that specialization who serve the buyer's country say
    they are interested, and the buyer sends the normal request to the ones they pick. */
@@ -48,7 +48,7 @@ export function BuyerBriefsPage() {
     if (currencyError(form.currency)) return
     setBusy(true); setError(null); setNotice(null)
     try {
-      const max = Math.round(Number(form.budget || 0) * 100)
+      const max = toMinor(form.budget || 0, form.currency)
       await briefApi.post({ organizationId: org.id, service: form.service.trim(), specialization: form.specialization,
         objective: form.objective.trim(), details: form.details.trim(), estimatedDuration: form.duration || null,
         budget: max > 0 ? { maxMinor: max, currency: form.currency } : null })

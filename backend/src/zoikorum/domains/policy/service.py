@@ -92,7 +92,7 @@ async def attributes_for(session, org_id, professional_id, *, amount=0, currency
             set(await admin_facade.active_restrictions(session, "ORGANIZATION", org_id)).intersection({"ENGAGEMENT_SUSPENSION"})) or bool(
             actor_identity_id and actor_identity_id != pro.identity_id and set(await admin_facade.active_restrictions(
                 session, "IDENTITY", actor_identity_id)).intersection({"ENGAGEMENT_SUSPENSION", "SUSPEND_ACCOUNT", "OFFBOARD"})),
-        Attr.BUYER_COUNTRY: org.country, Attr.BUYER_ORG_TYPE: org.org_type,
+        Attr.PRO_COUNTRY: pro.country, Attr.BUYER_COUNTRY: org.country, Attr.BUYER_ORG_TYPE: org.org_type,
         Attr.ENGAGEMENT_VALUE_MINOR: amount, Attr.AMOUNT_MINOR: amount,
         Attr.ENGAGEMENT_CURRENCY: currency, Attr.ENGAGEMENT_TYPE: engagement_type,
         Attr.ENGAGEMENT_CATEGORY: spec.category_slug if spec else pro.primary_category,
@@ -352,8 +352,8 @@ async def list_profiles(session, actor, org_id, cursor=None, limit=30):
 
 
 def context_hash(ctx, version_id):
-    # Commercial facts bind authority; live trust facts are always evaluated again.
-    facts = {k: v for k, v in ctx.attributes.items() if not k.startswith("professional.")}
+    # Commercial facts bind authority; live trust facts and market permission are always evaluated again.
+    facts = {k: v for k, v in ctx.attributes.items() if not k.startswith(("professional.", "market."))}
     return sha256_hex(canonical_json({"org": ctx.org_id, "subject": ctx.subject_id,
         "type": ctx.subject_type, "action": ctx.action, "actor": ctx.actor_identity_id,
         "version": version_id, "facts": facts}))
@@ -459,6 +459,10 @@ async def payment_rules(session, ctx, settings) -> tuple[list[tuple], list[dict]
     return findings, workflows
 
 
+# Accepting and paying for work that is already funded goes on after a market closes (closure addendum R5, T6).
+SERVICING = (PolicyAction.MILESTONE_ACCEPT, PolicyAction.ESCROW_RELEASE)
+
+
 async def evaluate(session, ctx, *, dry_run=False, preview_profile_id=None):
     if ctx.action not in PolicyAction.ALL:
         raise ValidationFailed("Unknown policy action")
@@ -482,6 +486,19 @@ async def evaluate(session, ctx, *, dry_run=False, preview_profile_id=None):
     if attrs.get(Attr.BUYER_RESTRICTED):
         fail(Decision.BLOCK, "BUYER_RESTRICTED", "Engagement activity for your organisation is currently restricted. "
                                                  "See the notice in your account for details and how to appeal.")
+    # Signing again after a change both sides had already agreed finishes that change, so it is not a new engagement.
+    if ctx.action not in SERVICING and not attrs.get("contract.amendment"):
+        about = attrs.get(Attr.MARKET_SPECIALIZATION)
+        spec = (await marketplace.get_specializations(session, [about])).get(about) if about else None
+        on_site = attrs.get(Attr.MARKET_WORK_COUNTRY) or attrs.get(Attr.BUYER_COUNTRY)
+        places = {"REMOTE": (attrs.get(Attr.PRO_COUNTRY),), "ONSITE": (on_site,),
+                  "HYBRID": (attrs.get(Attr.PRO_COUNTRY), on_site)}.get(attrs.get(Attr.MARKET_DELIVERY), (None,))
+        closed = await admin_facade.market_closed(
+            session, attrs.get(Attr.BUYER_COUNTRY), attrs.get(Attr.PRO_COUNTRY),
+            spec.category_slug if spec else attrs.get(Attr.ENGAGEMENT_CATEGORY), attrs.get(Attr.ENGAGEMENT_CURRENCY),
+            attrs.get(Attr.BUYER_ORG_TYPE), places)
+        if closed:
+            fail(Decision.BLOCK, "POLICY_BLOCKED_MARKET", closed[0], closed[1])
     if ctx.action in (PolicyAction.PROPOSAL_SUBMIT, PolicyAction.PROPOSAL_ACCEPT) and attrs.get(Attr.PRO_TIER) == "C":
         fail(Decision.BLOCK, "MINIMUM_PLATFORM_TIER", "Red (not verified yet) professionals cannot submit or receive accepted proposals")
     # The cost centre's quarterly budget is the organisation's own limit: it applies with or without a policy profile.

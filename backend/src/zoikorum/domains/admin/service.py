@@ -440,7 +440,8 @@ async def open_referral_case(session, subject_type: str, subject_id: uuid.UUID, 
 # address or which providers and infrastructure the platform runs on. A setting added to config.py stays hidden until listed here.
 CONFIG_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ("Fees and payments", (
-        ("platform_fee_bps", "Platform fee in basis points (1000 = 10%), fixed on each contract when it activates"),
+        ("platform_fee_bps", "Platform fee in basis points (1000 = 10%) used while no fee schedule is published"),
+        ("fee_schedule_required", "Proposals wait until Finance has published a fee schedule"),
         ("payout_settlement_business_days", "Business days a payout is expected to take to reach the professional's bank"),
         ("fx_margin_bps", "Safety margin (basis points) added when a spend limit in another currency is converted"),
         ("fx_rates", "Units of each currency per 1 USD, set by Finance, for spend limits in another currency"),

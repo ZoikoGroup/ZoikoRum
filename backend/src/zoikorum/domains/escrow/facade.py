@@ -9,7 +9,12 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from zoikorum.domains.escrow import fees
 from zoikorum.domains.escrow.models import Allocation, EscrowAccount
+
+FeeSchedulePayload = fees.FeeSchedulePayload  # platform fee schedules (escrow/fees.py)
+describe_fee_schedule, publish_fee_schedule, list_fee_schedules, quote_fee, fee_percent, fee_reference = (
+    fees.describe, fees.publish, fees.list_schedules, fees.quote, fees.percent, fees.reference)
 
 
 @dataclass(frozen=True)
@@ -173,7 +178,8 @@ async def kpis(session: AsyncSession, since, until) -> dict:
     for ccy, total in (await session.execute(select(Funding.currency, func.sum(Funding.amount_minor)).where(
             Funding.status == "CAPTURED", Funding.captured_at >= since, Funding.captured_at < until).group_by(Funding.currency))).all():
         row(ccy)["fundedMinor"] = int(total or 0)
-    for ccy, gross, fee in (await session.execute(select(Release.currency, func.sum(Release.gross_minor), func.sum(Release.fee_minor)).where(
+    for ccy, gross, fee in (await session.execute(select(Release.currency, func.sum(Release.gross_minor),
+                                                                 func.sum(Release.fee_minor + Release.buyer_fee_minor)).where(
             Release.created_at >= since, Release.created_at < until).group_by(Release.currency))).all():
         row(ccy)["releasedMinor"], row(ccy)["feesMinor"] = int(gross or 0), int(fee or 0)
     for ccy, held, frozen in (await session.execute(select(EscrowAccount.currency, func.sum(EscrowAccount.held_minor),
@@ -237,6 +243,7 @@ class ReleaseTrail:
     currency: str
     released_at: datetime
     funded_minor: int | None  # this milestone's share of the buyer's funding
+    fee_payer: str
     funded_at: datetime | None  # when the buyer's payment for this milestone was captured into escrow
 
 
@@ -250,4 +257,4 @@ async def release_trail(session: AsyncSession, release_id: uuid.UUID) -> Release
     funding = await session.get(Funding, x.funding_id) if x is not None and x.funding_id else None
     funded_at = (funding.captured_at if funding else None) or (x.funded_at if x else None)
     return ReleaseTrail(r.id, r.milestone_id, r.gross_minor, r.fee_minor, r.net_minor, r.fee_bps, r.currency, r.created_at,
-                        x.amount_minor if x is not None and funded_at else None, funded_at)
+                        x.amount_minor if x is not None and funded_at else None, r.fee_payer, funded_at)

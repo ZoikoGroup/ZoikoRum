@@ -3,7 +3,8 @@ import { Link, useParams } from 'react-router-dom'
 import { AIAssistance } from '../components/AIAssistance'
 import { ApiError } from '../api/client'
 import { formatMoney } from '../api/orgs'
-import { CURRENCIES, LABEL, proApi, toMinor, type Offering } from '../api/professional'
+import { CURRENCIES, LABEL, proApi, type Offering } from '../api/professional'
+import { toMajor, toMinor } from '../lib/currencies'
 import {
   attachmentUrl, budgetText, proposalFileUrl, CADENCES, DECLINE_REASONS, DEPENDENCIES, DURATION_LABEL, PRICING_PREFS, PROPOSAL_STATUS, proposalApi, requestStatus,
   SCOPE_CHANGE_KINDS, SCOPE_CHANGE_LABEL, type DeclineReason, type Deliverable, type Proposal, type ProposalInput, type ProposalRequest,
@@ -171,7 +172,7 @@ export function ProfessionalRequestDetail() {
       filled.current = true
       const f = mine ? fromProposal(mine) : EMPTY(r.budget?.currency ?? 'USD')
       setForm(f)
-      setAmounts(f.milestones.map((m) => (m.amountMinor ? String(m.amountMinor / 100) : '')))
+      setAmounts(f.milestones.map((m) => (m.amountMinor ? toMajor(m.amountMinor, f.currency) : '')))
     } catch (err) {
       setError(err)
     }
@@ -192,7 +193,7 @@ export function ProfessionalRequestDetail() {
     const deliverables = form.deliverables.filter((d) => d.title.trim() || d.acceptanceCriteria.trim())
     const keys = new Set(deliverables.map((d) => d.key))
     const milestones = form.milestones
-      .map((m, i) => ({ ...m, amountMinor: amounts[i] ? toMinor(amounts[i]) : 0, deliverableKeys: m.deliverableKeys.filter((k) => keys.has(k)) }))
+      .map((m, i) => ({ ...m, amountMinor: amounts[i] ? toMinor(amounts[i], form.currency) : 0, deliverableKeys: m.deliverableKeys.filter((k) => keys.has(k)) }))
       .filter((m) => m.title.trim() || m.amountMinor > 0)
     const problems: string[] = []
     deliverables.forEach((d, i) => {
@@ -212,7 +213,7 @@ export function ProfessionalRequestDetail() {
     if (problems.length) throw new Error(`Please fix: ${problems.join(' · ')}`)
     return { ...form, deliverables, milestones, scopeChanges: scopeChanges.map((c) => ({ ...c, proposed: c.proposed.trim(), reason: c.reason?.trim() || null })) }
   }
-  const total = form.milestones.reduce((s, _, i) => s + (amounts[i] ? toMinor(amounts[i]) : 0), 0)
+  const total = form.milestones.reduce((s, _, i) => s + (amounts[i] ? toMinor(amounts[i], form.currency) : 0), 0)
 
   async function run(fn: () => Promise<unknown>, msg: string) {
     setBusy(true)
@@ -437,7 +438,7 @@ export function ProfessionalRequestDetail() {
               <dt>Objective</dt><dd>{req.detailsHidden ? <span className="muted">Hidden until NDA</span> : req.objective}</dd>
               <dt>Engagement</dt><dd>{LABEL[req.engagementType]}</dd>
               <dt>Start</dt><dd>{fmtDate(req.desiredStartDate)} · {DURATION_LABEL[req.estimatedDuration]}</dd>
-              <dt>Delivery</dt><dd>{LABEL[req.deliveryMode]}{req.location ? ` · ${req.location}` : ''}</dd>
+              <dt>Delivery</dt><dd>{LABEL[req.deliveryMode]}{req.location ? ` · ${req.location}` : ''}{req.workCountry ? ` (${req.workCountry})` : ''}</dd>
               <dt>Budget</dt><dd>{budgetText(req.budget)}</dd>
               {req.groupSize > 1 && <><dt>Competition</dt><dd>Sent to {req.groupSize} professionals</dd></>}
               {req.status === 'OPEN' && req.respondBy && <><dt>Answer by</dt><dd><strong>{new Date(req.respondBy).toLocaleString()}</strong>
@@ -454,7 +455,7 @@ export function ProfessionalRequestDetail() {
                   if (hasText && !confirm('Replace what you have written with your service’s deliverables and price?')) return
                   const next = fromOffering(matched, form)
                   setForm(next)
-                  setAmounts(next.milestones.map((m) => (m.amountMinor ? String(m.amountMinor / 100) : '')))
+                  setAmounts(next.milestones.map((m) => (m.amountMinor ? toMajor(m.amountMinor, next.currency) : '')))
                 }}>Fill from my service ({formatMoney(matched.startingPrice)})</button></>}</span></div>}
             {!req.detailsHidden && req.deliverables.length > 0 && <><h3 style={{ margin: '12px 0 4px' }}>Deliverables requested</h3>
               <ul className="why" style={{ margin: 0 }}>{req.deliverables.map((d) => <li key={d}>{d}
@@ -489,6 +490,8 @@ function SentProposal({ p, busy, onWithdraw }: { p: Proposal; busy: boolean; onW
         <tbody>{p.milestones.map((m, i) => <tr key={i}><td>{m.title}</td><td className="small">{fmtDate(m.dueDate)}</td>
           <td>{formatMoney({ amountMinor: m.amountMinor, currency: p.currency })}</td></tr>)}</tbody></table>
       <p style={{ marginTop: 12 }}><strong>Total {formatMoney(p.total)}</strong> · {fmtDate(p.startDate)} – {fmtDate(p.endDate)} · valid until {fmtDate(p.validUntil)}</p>
+      {p.feeQuote && <p className="small">You receive <strong>{formatMoney(p.feeQuote.professionalNet)}</strong>. {p.feeQuote.payer === 'BUYER'
+        ? `The buyer pays the ${formatMoney(p.feeQuote.fee)} platform fee on top.` : `The ${formatMoney(p.feeQuote.fee)} platform fee is taken from your releases.`} Fee reference {p.feeQuote.reference}.</p>}
       {p.status === 'ACCEPTED' && <div className="protect-note"><Icon name="check" /><div><strong>Accepted by the buyer.</strong>
         <div className="small">The buyer signs the contract first, then you countersign. <Link to="/app/professional/engagements">Go to Engagements</Link></div></div></div>}
       {['SUBMITTED', 'UNDER_REVIEW'].includes(p.status) && <div className="row"><button className="btn btn-ghost btn-sm danger-text" disabled={busy} onClick={onWithdraw}>Withdraw proposal</button></div>}

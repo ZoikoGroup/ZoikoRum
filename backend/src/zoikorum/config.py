@@ -116,7 +116,8 @@ class Settings(BaseSettings):
     veriff_base_url: str = "https://stationapi.veriff.com"
     webhook_secret: str = "dev-webhook-secret"
     webhook_tolerance_seconds: int = 300  # signed webhooks older than this are refused (replay protection)
-    platform_fee_bps: int = 1000  # 10.00% platform fee, basis points
+    platform_fee_bps: int = 1000  # 10.00% platform fee, basis points, while no fee schedule is published (escrow/fees.py)
+    fee_schedule_required: bool = False  # True: no proposal without a published fee schedule
     payout_settlement_business_days: int = 2  # expected bank arrival after a payout starts (shown to professionals)
     provider_breaker_failures: int = 5  # consecutive provider errors before the circuit opens
     provider_breaker_reset_seconds: int = 30  # how long an open circuit waits before a trial call
@@ -200,6 +201,8 @@ class Settings(BaseSettings):
     enforcement_policy_version: str = "trust-safety-playbook@2026.1"  # recorded with every enforcement decision  # time to appeal a failed or revoked verification (Governance playbook s.11)
     # Maker-checker: a privileged staff request (role grants, switches, money exceptions, audit exports) waits this long
     # for a second person to approve it, then expires unused.
+    operating_entity: str = "Zoiko Tech Inc."  # the Zoikorum company that runs this platform (market rules can name it)
+    markets_require_permission: bool = False  # True: only markets Legal has opened may be used (admin/markets.py)
     approval_expiry_hours: int = Field(default=24, ge=1, le=168)
     dispute_direct_resolution_business_days: int = 5
     # Message abuse detection (messaging/abuse.py): extra terms on top of the built-in lists. Advisory flags only.

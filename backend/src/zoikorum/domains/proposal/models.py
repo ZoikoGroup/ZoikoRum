@@ -51,6 +51,7 @@ class ProposalRequest(Base, UUIDPk, Timestamps, Versioned):
     budget_currency: Mapped[str | None] = mapped_column(String(3))
     delivery_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="REMOTE")
     location: Mapped[str | None] = mapped_column(String(200))
+    work_country: Mapped[str | None] = mapped_column(String(2))  # on-site or hybrid work: the country it is done in
     nda_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     nda_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attachments: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)  # [{name, sha256, size, contentType, key}]: the files themselves live in blob storage
@@ -112,6 +113,8 @@ class Proposal(Base, UUIDPk, Timestamps, Versioned):
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The professional confirmed they can take this on although at capacity (their explicit override).
     capacity_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The platform fee fixed when the proposal was sent (escrow/fees.py quote); null: no fee schedule existed then.
+    fee_quote: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     reason_code: Mapped[str | None] = mapped_column(String(60))

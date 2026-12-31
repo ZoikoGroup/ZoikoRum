@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
-  AVAILABILITY, CURRENCIES, ENGAGEMENT_TYPES, LABEL, PRICING_MODELS, proApi, taxonomyApi, toMajor, toMinor,
+  AVAILABILITY, CURRENCIES, ENGAGEMENT_TYPES, LABEL, PRICING_MODELS, proApi, taxonomyApi, toMajor,
   type Availability, type EngagementType, type Offering, type PricingModel, type Profile, type TaxonomySpecialization,
 } from '../api/professional'
+import { toMinor } from '../lib/currencies'
 import { HoursSlider } from '../components/HoursSlider'
 import { ErrorAlert, Field, Loading } from '../components/ui'
 import { DraftSaved, ResumeDraft } from '../components/ResumeDraft'
@@ -82,7 +83,7 @@ function OfferingWizard({ profile: initialProfile, offering: initial, onDone, on
         const custom = f.pricingModel === 'CUSTOM'
         setOffering(await proApi.updateOffering(offering.id, offering.version, {
           engagementTypes: types, pricingModel: f.pricingModel, typicalDuration: f.typicalDuration,
-          ...(!custom && f.price.trim() ? { startingPrice: { amountMinor: toMinor(f.price), currency: f.currency } }
+          ...(!custom && f.price.trim() ? { startingPrice: { amountMinor: toMinor(f.price, f.currency), currency: f.currency } }
             : offering.startingPrice ? { clearStartingPrice: true } : {}),
         }))
       } else if (step === 3) {

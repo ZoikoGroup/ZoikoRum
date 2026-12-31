@@ -5,6 +5,7 @@ These run in well under a second (pytest -m unit) and pin the rules that money, 
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -64,11 +65,18 @@ def test_escrow_account_status(states, funded, released, refunded, expected):
     assert escrow._status(account, [_alloc(s) for s in states]) == expected
 
 
+@pytest.mark.parametrize(("payer", "on_top"), [("PROFESSIONAL", 0), ("BUYER", 100_000)])
 @pytest.mark.parametrize(("gross", "fee", "refund"), [(600_000, 60_000, 400_000), (1_000_000, 100_000, 0), (0, 0, 1_000_000)])
-def test_dispute_decision_ledger_lines_balance(gross, fee, refund):
-    lines = escrow._decision_lines(_alloc("ON_HOLD"), gross, fee, refund, 1000)
-    assert sum(debit for _, _, debit, _, _ in lines) == sum(credit for _, _, _, credit, _ in lines) == gross + refund
-    assert any(acct == "PLATFORM_REVENUE" for _, acct, _, _, _ in lines) == bool(fee)
+def test_dispute_decision_ledger_lines_balance(gross, fee, refund, payer, on_top):
+    account = SimpleNamespace(id=uuid.uuid4(), currency="USD", fee_bps=1000, fee_payer=payer, held_minor=1_000_000, fee_held_minor=on_top,
+                              released_minor=0, fees_minor=0, refunded_minor=0)
+    x = SimpleNamespace(sequence=1, milestone_id=uuid.uuid4(), buyer_fee_minor=on_top)
+    release, returned, lines = escrow._settle(account, x, gross, refund, ": released", "refunded")
+    assert sum(debit for _, _, debit, _, _ in lines) == sum(credit for _, _, _, credit, _ in lines) == gross + refund + on_top
+    assert sum(credit for _, acct, _, credit, _ in lines if acct == "PLATFORM_REVENUE") == fee == account.fees_minor
+    assert returned == refund + (on_top - fee if on_top else 0)
+    assert (release.net_minor if release else 0) == (gross if on_top else gross - fee) == account.released_minor
+    assert account.held_minor == account.fee_held_minor == 0  # nothing is left behind
 
 
 def test_released_and_refunded_money_can_never_move_again():
